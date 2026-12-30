@@ -516,6 +516,23 @@ public class QuestCommandDefaults extends QuestCommandBase {
         loadDirectory(sender, databaseName, dataDir, loadWorldSettings);
     }
 
+    public static JsonObject snapshotJson() {
+        return NBTConverter.NBTtoJSON_Compound(snapshot(), new JsonObject(), true);
+    }
+
+    public static boolean loadDocument(@Nullable ICommandSender sender, JsonObject document,
+        boolean loadWorldSettings) {
+        try {
+            NBTTagCompound database = NBTConverter.readTypedCompound(document);
+            return applyDatabase(sender, null, database, loadWorldSettings);
+        } catch (Exception failure) {
+            QuestingAPI.getLogger()
+                .error("Could not load quest document", failure);
+            sendChatMessage(sender, "betterquesting.cmd.error");
+            return false;
+        }
+    }
+
     private static NBTTagCompound snapshot() {
         NBTTagCompound database = new NBTTagCompound();
         boolean editMode = QuestSettings.INSTANCE.getProperty(NativeProps.EDIT_MODE);

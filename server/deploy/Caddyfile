@@ -1,0 +1,17 @@
+quests.trifectum.online {
+    encode zstd gzip
+    request_body {
+        max_size 64MB
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        -Server
+    }
+    reverse_proxy 127.0.0.1:8090 {
+        header_up X-Forwarded-For {remote_host}
+    }
+}

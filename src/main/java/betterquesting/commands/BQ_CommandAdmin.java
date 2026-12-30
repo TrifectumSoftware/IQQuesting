@@ -19,6 +19,7 @@ import betterquesting.commands.admin.QuestCommandHardcore;
 import betterquesting.commands.admin.QuestCommandLives;
 import betterquesting.commands.admin.QuestCommandMigrateProgress;
 import betterquesting.commands.admin.QuestCommandPurge;
+import betterquesting.commands.admin.QuestCommandQuests;
 import betterquesting.commands.admin.QuestCommandReportAllProgress;
 import betterquesting.commands.admin.QuestCommandReset;
 import betterquesting.commands.admin.QuestCommandRetryGlobalProgress;
@@ -37,6 +38,7 @@ public class BQ_CommandAdmin extends CommandBase {
         coms.add(new QuestCommandComplete());
         coms.add(new QuestCommandDelete());
         coms.add(new QuestCommandDefaults());
+        coms.add(new QuestCommandQuests());
         coms.add(new QuestCommandLives());
         coms.add(new QuestCommandPurge());
         coms.add(new QuestCommandCheckCompletion());

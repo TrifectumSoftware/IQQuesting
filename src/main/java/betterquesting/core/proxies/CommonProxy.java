@@ -19,6 +19,7 @@ import betterquesting.handlers.EventHandler;
 import betterquesting.handlers.GuiHandler;
 import betterquesting.handlers.SaveLoadHandler;
 import betterquesting.handlers.ServerTaskScheduler;
+import betterquesting.remote.RemoteQuestManager;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
 import cpw.mods.fml.common.event.FMLServerStoppedEvent;
@@ -56,6 +57,11 @@ public class CommonProxy {
         manager.registerCommand(new BQ_CommandAdmin());
         manager.registerCommand(new BQ_CommandUser());
 
+        try {
+            RemoteQuestManager.autoUpdate();
+        } catch (Exception e) {
+            BetterQuesting.logger.warn("Remote quest update failed", e);
+        }
         SaveLoadHandler.INSTANCE.loadDatabases(server);
         if (BQ_Settings.loadDefaultsOnStartup) {
             loadDefaultQuestDatabase(server, manager, "Loading default quest database");

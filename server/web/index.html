@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>IQQuesting Dashboard</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="login" class="overlay hidden">
+  <form id="loginForm" class="card">
+    <h1>IQQuesting</h1>
+    <p>Quest database dashboard</p>
+    <input id="password" type="password" placeholder="Owner password" autocomplete="current-password">
+    <button type="submit">Sign in</button>
+    <div id="loginError" class="error"></div>
+  </form>
+</div>
+<div id="app" class="hidden">
+  <header>
+    <button id="menuBtn" class="menu-btn">☰</button>
+    <div class="brand">IQQuesting</div>
+    <div class="meta" id="meta"></div>
+    <div class="actions">
+      <select id="themeSelect"></select>
+      <button id="fitBtn">Fit</button>
+      <button id="pullBtn">Reload</button>
+      <button id="saveBtn">Save</button>
+      <button id="publishBtn">Publish</button>
+      <button id="logoutBtn">Logout</button>
+    </div>
+  </header>
+  <main>
+    <aside id="linesPanel">
+      <div class="panel-title">Quest Lines</div>
+      <div id="lineList"></div>
+    </aside>
+    <section id="canvasWrap">
+      <canvas id="canvas"></canvas>
+      <div id="status" class="status"></div>
+    </section>
+    <aside id="editor" class="hidden">
+      <div class="editor-head">
+        <strong id="editorTitle">Quest</strong>
+        <button id="closeEditor">×</button>
+      </div>
+      <div class="field"><label>Name</label><input id="fName"></div>
+      <div class="field"><label>Description</label><textarea id="fDesc" rows="5"></textarea></div>
+      <div class="field"><label>Icon ID</label><input id="fIcon"></div>
+      <div class="row">
+        <div class="field"><label>X</label><input id="fX" type="number"></div>
+        <div class="field"><label>Y</label><input id="fY" type="number"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>Width</label><input id="fW" type="number"></div>
+        <div class="field"><label>Height</label><input id="fH" type="number"></div>
+      </div>
+      <div class="field"><label>Visibility</label>
+        <select id="fVis"><option>NORMAL</option><option>HIDDEN</option><option>SECRET</option><option>UNLOCKED</option><option>COMPLETED</option></select>
+      </div>
+      <div class="field"><label>Quest JSON</label><textarea id="fRaw" rows="10" spellcheck="false"></textarea></div>
+      <button id="applyEntity">Apply changes</button>
+    </aside>
+  </main>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="/app.js"></script>
+</body>
+</html>

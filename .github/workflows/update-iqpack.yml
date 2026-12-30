@@ -116,7 +116,7 @@ jobs:
           printf -- '- Update IQQuesting build %s\n' "${VER:-$JAR_NAME}" >> pack-tools/CHANGES.md
           git config user.name "IQQuesting CI"
           git config user.email "actions@users.noreply.github.com"
-          git add -A mods .gitignore pack-tools/CHANGES.md
+          git add -A mods .gitignore pack-tools/CHANGES.md config/betterquesting.cfg
           git commit -m "Update IQQuesting build ${VER:-$JAR_NAME}"
           for attempt in 1 2 3; do
             if git push origin main; then

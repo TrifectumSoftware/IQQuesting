@@ -11,6 +11,8 @@ public class ConfigHandler {
 
     public static final String CATEGORY_GENERAL = "general";
     public static final String CATEGORY_NOTIFICATIONS = "notifications";
+    public static final String CATEGORY_REMOTE = "remote";
+    private static final String DEFAULT_REMOTE_PUBLIC_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy/eNc/Bc/FI1JdrUa5SB0/KOH5kcLdKGXwx1JVFAjm0T+mOh19PKGX7oaTIhtDDKDXx6OYsHFnUtlEXccracOKPuE6LZOqeAgkNz07QUDjN00RchBsbzMRGC0OqZweiYoPWddwEMRrXUOEKyQX83cg2TFZ60S/bIagMWMcRMLTOCjuQZgm6rkqsB+A9IgfyPBfmB/DHOeUH48iPUhgSOXlk28wYoRDG1AGDQKIyNR8r3ANgY+RhbO7cfzs+W6u9Os1dlt/ByhfWHe6Agrh88bCMWkyPZzveqkJkU7oiT8bP0WMYu82X1Wz88JA2cjYTNAwufLiI7XIzXr9ua9739aQIDAQAB";
 
     public static Configuration config;
 
@@ -299,6 +301,20 @@ public class ConfigHandler {
             "Internal: list of collapsed quest line folder IDs.")) {
             BQ_Settings.collapsedFolders.add(folder);
         }
+        BQ_Settings.remoteUrl = config
+            .getString("URL", CATEGORY_REMOTE, "", "Quest service base URL, for example https://quests.example.com");
+        BQ_Settings.remoteChannel = config
+            .getString("Channel", CATEGORY_REMOTE, "stable", "Release channel: stable, beta or dev");
+        BQ_Settings.remoteAutoUpdate = config.getBoolean(
+            "Auto Update",
+            CATEGORY_REMOTE,
+            true,
+            "Check and apply released quest updates when a world starts.");
+        BQ_Settings.remotePublicKey = config.getString(
+            "Public Key",
+            CATEGORY_REMOTE,
+            DEFAULT_REMOTE_PUBLIC_KEY,
+            "Base64 RSA public key used to verify signed quest releases.");
         config.save();
     }
 }

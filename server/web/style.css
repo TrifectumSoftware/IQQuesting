@@ -1,0 +1,47 @@
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font-family:ui-monospace,Menlo,Consolas,monospace;background:#1c2026;color:#e8eef5;overflow:hidden}
+.hidden{display:none!important}
+.overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at top,#2c3642,#101318);z-index:50}
+.card{background:#222a34;border:1px solid #4b5b6d;border-radius:8px;padding:24px;width:min(360px,92vw);display:flex;flex-direction:column;gap:12px;box-shadow:0 16px 40px #0008}
+.card h1{margin:0;font-size:22px;letter-spacing:1px;color:#7de3a0}
+.card p{margin:0;color:#9fb0c2;font-size:13px}
+input,select,textarea,button{font:inherit;color:#e8eef5;background:#141a21;border:1px solid #3f4d5e;border-radius:4px;padding:7px 9px}
+button{background:#29384a;cursor:pointer}
+button:hover{background:#354a61}
+button:active{transform:translateY(1px)}
+.error{color:#ff7777;min-height:18px;font-size:12px}
+#app{display:flex;flex-direction:column;height:100%}
+header{display:flex;align-items:center;gap:12px;padding:8px 12px;background:#161c23;border-bottom:1px solid #2e3a48;flex-wrap:wrap}
+.menu-btn{display:none;padding:4px 8px}
+@media(max-width:800px){.menu-btn{display:inline-block}}
+.brand{font-weight:bold;color:#7de3a0;letter-spacing:1px}
+.meta{flex:1;color:#95a7b9;font-size:12px;min-width:160px}
+.actions{display:flex;gap:6px;flex-wrap:wrap}
+.actions select{max-width:110px}
+main{flex:1;display:flex;min-height:0;position:relative}
+#linesPanel{width:190px;background:#1a2028;border-right:1px solid #2e3a48;overflow:auto;padding:8px}
+.panel-title{font-size:12px;color:#7de3a0;text-transform:uppercase;letter-spacing:1px;padding:4px 6px 8px}
+.line-row{display:flex;align-items:center;gap:8px;padding:6px 7px;border-radius:4px;cursor:pointer;font-size:12px;color:#cfdbe7}
+.line-row:hover{background:#24303c}
+.line-row.active{background:#2d4654;color:#fff}
+.line-row img{width:20px;height:20px;image-rendering:pixelated;object-fit:contain}
+.line-row.folder{color:#f0c674;font-weight:bold}
+#canvasWrap{flex:1;position:relative;min-width:0;background:#11151a}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+.status{position:absolute;left:10px;bottom:10px;background:#000a;border:1px solid #3f4d5e;border-radius:4px;padding:4px 8px;font-size:11px;color:#b6c7d8;max-width:80%}
+#editor{width:320px;background:#1a2129;border-left:1px solid #2e3a48;overflow:auto;padding:10px;font-size:12px}
+.editor-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.editor-head button{padding:2px 8px}
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
+.field label{color:#95a7b9;font-size:11px}
+.row{display:flex;gap:8px}
+.row .field{flex:1}
+#editor textarea,#editor input,#editor select{width:100%;font-size:12px}
+#editor button{width:100%;padding:9px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#223142;border:1px solid #4f6b85;padding:10px 16px;border-radius:6px;z-index:80;font-size:13px;max-width:90vw}
+@media(max-width:800px){
+ #linesPanel{position:absolute;z-index:20;left:0;top:0;bottom:0;width:170px;transform:translateX(-100%);transition:transform .15s}
+ #linesPanel.open{transform:none}
+ #editor{position:absolute;z-index:30;right:0;top:0;bottom:0;width:min(340px,90vw)}
+ .meta{display:none}
+}

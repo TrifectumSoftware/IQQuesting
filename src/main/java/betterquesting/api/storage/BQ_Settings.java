@@ -71,4 +71,8 @@ public class BQ_Settings {
     /** Cosmetic list of collapsed quest line folder IDs. Persisted to the config file. */
     public static final Set<String> collapsedFolders = new HashSet<>();
     public static boolean loginDatabaseCache = true;
+    public static String remoteUrl = "";
+    public static String remoteChannel = "stable";
+    public static boolean remoteAutoUpdate = true;
+    public static String remotePublicKey = "";
 }
