@@ -7,7 +7,6 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::Engine;
 use model::{build_doc, import_folder, merge_entities, parse_doc, validate_doc};
 use rand::distributions::Alphanumeric;
 use rand::Rng;
@@ -15,7 +14,6 @@ use release::{build_release, sha256_hex, Signer};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::Sha256;
 use std::collections::HashMap;
 use std::env;
 use std::net::SocketAddr;
@@ -32,7 +30,6 @@ struct AppState {
     signer: Signer,
     admin_password: String,
     rate: Mutex<HashMap<String, (i64, u32)>>,
-    web_dir: PathBuf,
 }
 
 struct Auth {
@@ -148,6 +145,18 @@ async fn authenticate(headers: &HeaderMap, state: &Arc<AppState>) -> Result<Auth
         }
     }
     Err(err(StatusCode::UNAUTHORIZED, "invalid credentials"))
+}
+
+fn check_csrf(auth: &Auth, headers: &HeaderMap) -> Result<(), Response> {
+    if auth.session
+        && headers
+            .get("x-iq-csrf")
+            .and_then(|v| v.to_str().ok())
+            != Some("1")
+    {
+        return Err(err(StatusCode::FORBIDDEN, "missing csrf header"));
+    }
+    Ok(())
 }
 
 fn audit(conn: &Connection, actor: &str, action: &str, detail: &str) {
@@ -283,6 +292,9 @@ async fn create_pair(State(state): State<Arc<AppState>>, headers: HeaderMap, Jso
     };
     if auth.role != "admin" {
         return err(StatusCode::FORBIDDEN, "admin role required");
+    }
+    if let Err(r) = check_csrf(&auth, &headers) {
+        return r;
     }
     let role = match body.role.as_str() {
         "contributor" | "admin" => body.role,
@@ -426,6 +438,9 @@ async fn push(State(state): State<Arc<AppState>>, headers: HeaderMap, Json(body)
         Ok(a) => a,
         Err(r) => return r,
     };
+    if let Err(r) = check_csrf(&auth, &headers) {
+        return r;
+    }
     let admin = auth.role == "admin";
     let warnings = match validate_doc(&body.doc) {
         Ok(w) => w,
@@ -537,6 +552,9 @@ async fn edit_working(State(state): State<Arc<AppState>>, headers: HeaderMap, Js
     if auth.role != "admin" {
         return err(StatusCode::FORBIDDEN, "admin role required");
     }
+    if let Err(r) = check_csrf(&auth, &headers) {
+        return r;
+    }
     let warnings = match validate_doc(&body.doc) {
         Ok(w) => w,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
@@ -619,6 +637,9 @@ async fn publish_release(State(state): State<Arc<AppState>>, headers: HeaderMap,
     if auth.role != "admin" {
         return err(StatusCode::FORBIDDEN, "admin role required");
     }
+    if let Err(r) = check_csrf(&auth, &headers) {
+        return r;
+    }
     if !matches!(body.channel.as_str(), "stable" | "beta" | "dev") {
         return err(StatusCode::BAD_REQUEST, "invalid channel");
     }
@@ -665,6 +686,9 @@ async fn promote_release(State(state): State<Arc<AppState>>, headers: HeaderMap,
     };
     if auth.role != "admin" {
         return err(StatusCode::FORBIDDEN, "admin role required");
+    }
+    if let Err(r) = check_csrf(&auth, &headers) {
+        return r;
     }
     let channel = body.get("channel").and_then(|v| v.as_str()).unwrap_or("stable");
     if !matches!(channel, "stable" | "beta" | "dev") {
@@ -893,7 +917,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         signer,
         admin_password,
         rate: Mutex::new(HashMap::new()),
-        web_dir: web_dir.clone(),
     });
 
     let (import_dir, resources_dir, force) = parse_args();

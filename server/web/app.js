@@ -517,7 +517,7 @@ function applyEntity() {
   draw();
 }
 async function api(path, opts = {}) {
-  const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts));
+  const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json', 'X-IQ-CSRF': '1' } }, opts));
   let data = null;
   try { data = await res.json(); } catch (e) {}
   if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
