@@ -22,6 +22,7 @@ import com.caedis.duradisplay.render.DurabilityRenderer;
 import betterquesting.api.client.gui.misc.IVolatileScreen;
 import betterquesting.api.storage.BQ_Settings;
 import betterquesting.api.utils.RenderUtils;
+import betterquesting.api2.client.gui.context.QuestHoverRegistry;
 import betterquesting.api2.client.gui.misc.ComparatorGuiDepth;
 import betterquesting.api2.client.gui.misc.GuiAlign;
 import betterquesting.api2.client.gui.misc.GuiPadding;
@@ -100,6 +101,16 @@ public class GuiScreenCanvas extends GuiScreen implements IScene {
         return this.guiPanels;
     }
 
+    public GuiScreen getPreviousScreen() {
+        if (this.previousScreen != null) {
+            return this.previousScreen;
+        }
+        if (this.parent instanceof GuiScreenCanvas) {
+            return ((GuiScreenCanvas) this.parent).getPreviousScreen();
+        }
+        return null;
+    }
+
     public void setPreviousScreen(GuiScreen previousScreen) {
         this.previousScreen = previousScreen;
         if (this.parent instanceof GuiScreenCanvas) {
@@ -135,6 +146,7 @@ public class GuiScreenCanvas extends GuiScreen implements IScene {
     @Override
     public void onGuiClosed() {
         super.onGuiClosed();
+        QuestHoverRegistry.clearCurrentTarget();
 
         Keyboard.enableRepeatEvents(false);
         CanvasQuestLine.releaseButtonCache();
@@ -189,17 +201,21 @@ public class GuiScreenCanvas extends GuiScreen implements IScene {
         GL11.glColor4f(1F, 1F, 1F, 1F);
         GL11.glDisable(GL11.GL_DEPTH_TEST);
 
-        this.drawPanel(mx, my, partialTick);
+        QuestHoverRegistry.beginFrame();
+        try {
+            this.drawPanel(mx, my, partialTick);
 
-        List<String> tt = this.getTooltip(mx, my);
+            List<String> tt = this.getTooltip(mx, my);
 
-        if (tt != null && !tt.isEmpty()) {
-            this.drawHoveringText(tt, mx, my, mc.fontRenderer);
+            if (tt != null && !tt.isEmpty()) {
+                this.drawHoveringText(tt, mx, my, mc.fontRenderer);
+            }
+        } finally {
+            QuestHoverRegistry.endFrame();
+            if (BetterQuesting.isDuraDisplayLoaded) DurabilityRenderer.Execute = true;
+            GL11.glEnable(GL11.GL_DEPTH_TEST);
+            GL11.glPopMatrix();
         }
-        if (BetterQuesting.isDuraDisplayLoaded) DurabilityRenderer.Execute = true;
-
-        GL11.glEnable(GL11.GL_DEPTH_TEST);
-        GL11.glPopMatrix();
     }
 
     /**
@@ -212,6 +228,9 @@ public class GuiScreenCanvas extends GuiScreen implements IScene {
     // Remembers the last mouse buttons states. Required to fire release events
     private boolean[] mBtnState = new boolean[3];
 
+    /** LWJGL index of the thumb button that browsers bind to "back". */
+    private static final int MOUSE_BUTTON_BACK = 3;
+
     @Override
     public void handleMouseInput() {
         super.handleMouseInput();
@@ -221,6 +240,11 @@ public class GuiScreenCanvas extends GuiScreen implements IScene {
         int k = Mouse.getEventButton();
         int SDX = (int) -Math.signum(Mouse.getEventDWheel());
         boolean flag = Mouse.getEventButtonState();
+
+        if (k == MOUSE_BUTTON_BACK && flag && BQ_Settings.mouseBackButton && mc.currentScreen == this) {
+            if (popup == null || !popup.isEnabled()) navigateBack();
+            return;
+        }
 
         if (k >= 0 && k < 3 && mBtnState[k] != flag) {
             if (flag) {
@@ -299,15 +323,17 @@ public class GuiScreenCanvas extends GuiScreen implements IScene {
             }
         }
 
-        if (!used && click == 1) {
-            if (parent != null && parent instanceof GuiScreenCanvas
-                && !(this instanceof GuiQuestLines && parent instanceof GuiHome)) {
-                mc.displayGuiScreen(parent);
-                return false;
-            }
-        }
+        if (!used && click == 1 && navigateBack()) return false;
 
         return used;
+    }
+
+    protected boolean navigateBack() {
+        if (!(parent instanceof GuiScreenCanvas) || (this instanceof GuiQuestLines && parent instanceof GuiHome)) {
+            return false;
+        }
+        mc.displayGuiScreen(parent);
+        return true;
     }
 
     @Override
@@ -403,8 +429,10 @@ public class GuiScreenCanvas extends GuiScreen implements IScene {
         List<String> tt;
 
         if (popup != null && popup.isEnabled()) {
-            tt = popup.getTooltip(mx, my);
-            if (tt != null) return tt;
+            if (popup.getTransform()
+                .contains(mx, my)) {
+                return popup.getTooltip(mx, my);
+            }
         }
 
         while (pnIter.hasPrevious()) {
@@ -487,9 +515,13 @@ public class GuiScreenCanvas extends GuiScreen implements IScene {
      * GUI will be displayed. If it's also absent, in-game screen will be focused on.
      */
     public void displayParent() {
-        GuiScreen toDisplay = this.parent != null ? this.parent : this.previousScreen;
+        GuiScreen toDisplay = this.parent != null ? this.parent : getPreviousScreen();
+        if (this.parent == null) {
+            setPreviousScreen(null);
+        } else {
+            this.previousScreen = null;
+        }
         this.mc.displayGuiScreen(toDisplay);
-        previousScreen = null;
         if (this.mc.currentScreen == null) {
             this.mc.setIngameFocus();
         }
@@ -505,8 +537,9 @@ public class GuiScreenCanvas extends GuiScreen implements IScene {
      * Closes GUI without confirmation. Shows previously shown GUI if it exists.
      */
     public void doClose() {
-        this.mc.displayGuiScreen(previousScreen);
-        previousScreen = null;
+        GuiScreen toDisplay = getPreviousScreen();
+        setPreviousScreen(null);
+        this.mc.displayGuiScreen(toDisplay);
         if (this.mc.currentScreen == null) {
             this.mc.setIngameFocus();
         }

@@ -7,11 +7,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 
 import net.minecraft.client.Minecraft;
@@ -20,7 +18,6 @@ import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.EnumChatFormatting;
-import net.minecraftforge.common.config.Configuration;
 import net.minecraftforge.common.config.Property;
 
 import org.apache.commons.lang3.tuple.Pair;
@@ -82,6 +79,7 @@ import betterquesting.api2.storage.DBEntry;
 import betterquesting.api2.utils.QuestTranslation;
 import betterquesting.api2.utils.Tuple2;
 import betterquesting.client.BookmarkHandler;
+import betterquesting.client.QuestBookProgress;
 import betterquesting.client.gui2.editors.GuiQuestLinesEditor;
 import betterquesting.client.gui2.editors.designer.GuiDesigner;
 import betterquesting.core.BetterQuesting;
@@ -144,8 +142,6 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
     private static boolean folderAnimPending = false;
     private int questsCompleted = 0;
     private int totalQuests = 0;
-    private int globalQuestsCompleted = 0;
-    private int globalTotalQuests = 0;
 
     private GuiQuestSearch searchGui;
     private GuiBookmarks bookmarksGui;
@@ -176,7 +172,7 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
         GuiHome.bookmark = this;
         // If we come to quests gui - we set skip home to true
         if (!BQ_Settings.skipHome) {
-            ConfigHandler.config.get(Configuration.CATEGORY_GENERAL, "Skip home", false)
+            ConfigHandler.config.get(ConfigHandler.CATEGORY_GENERAL, "Skip home", false)
                 .set(true);
             ConfigHandler.config.save();
             BQ_Settings.skipHome = true;
@@ -332,7 +328,7 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
         updateTrayLockButton.run();
         btnTrayLock.setClickAction((b) -> {
             trayLock = !trayLock;
-            ConfigHandler.config.get(Configuration.CATEGORY_GENERAL, "Lock tray", false)
+            ConfigHandler.config.get(ConfigHandler.CATEGORY_GENERAL, "Lock tray", false)
                 .set(trayLock);
             ConfigHandler.config.save();
             ConfigHandler.initConfigs();
@@ -438,7 +434,7 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
                     btn -> claimAll(claimIdList, BQ_Settings.claimAllRandomChoice),
                     true);
                 popup.addOption(QuestTranslation.translate("betterquesting.gui.yes_always"), btn -> {
-                    ConfigHandler.config.get(Configuration.CATEGORY_GENERAL, "Claim all requires confirmation", true)
+                    ConfigHandler.config.get(ConfigHandler.CATEGORY_GENERAL, "Claim all requires confirmation", true)
                         .set(false);
                     ConfigHandler.config.save();
                     ConfigHandler.initConfigs();
@@ -448,7 +444,7 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
                 popup.addOption(getForceChoiceString(), btn -> {
                     // Always save the result of the checkbox, this way it is "remembered" for next time
                     Property prop = ConfigHandler.config
-                        .get(Configuration.CATEGORY_GENERAL, "Claim all random select choice rewards", false);
+                        .get(ConfigHandler.CATEGORY_GENERAL, "Claim all random select choice rewards", false);
                     prop.set(!prop.getBoolean());
                     ConfigHandler.config.save();
                     ConfigHandler.initConfigs();
@@ -495,7 +491,7 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
         btnHideLocked.setClickAction((b) -> {
             BQ_Settings.hideLockedQuestLines = !BQ_Settings.hideLockedQuestLines;
             ConfigHandler.config.get(
-                Configuration.CATEGORY_GENERAL,
+                ConfigHandler.CATEGORY_GENERAL,
                 "Hide locked quest lines",
                 false,
                 "If true, quest lines with no currently visible quests are hidden from the quest line list. This property can be changed by the GUI.")
@@ -527,7 +523,7 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
             updateViewModeButton.run();
             btnViewMode.setClickAction((b) -> {
                 viewMode = !viewMode;
-                ConfigHandler.config.get(Configuration.CATEGORY_GENERAL, "View mode", false)
+                ConfigHandler.config.get(ConfigHandler.CATEGORY_GENERAL, "View mode", false)
                     .set(viewMode);
                 ConfigHandler.config.save();
                 ConfigHandler.initConfigs();
@@ -558,7 +554,7 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
             alwaysDrawImplicit = !alwaysDrawImplicit;
             ConfigHandler.config
                 .get(
-                    Configuration.CATEGORY_GENERAL,
+                    ConfigHandler.CATEGORY_GENERAL,
                     "Always draw implicit dependency",
                     false,
                     "If true, always draw implicit dependency. This property can be changed by the GUI")
@@ -590,7 +586,7 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
         btnDependencyArrows.setClickAction((b) -> {
             BQ_Settings.showDependencyArrows = !BQ_Settings.showDependencyArrows;
             ConfigHandler.config.get(
-                Configuration.CATEGORY_GENERAL,
+                ConfigHandler.CATEGORY_GENERAL,
                 "Show dependency arrows",
                 false,
                 "If true, quest dependency lines will render directional arrows. This property can be changed by the GUI.")
@@ -622,7 +618,7 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
         btnMonoText.setClickAction((b) -> {
             BQ_Settings.forceMonochromeText = !BQ_Settings.forceMonochromeText;
             ConfigHandler.config.get(
-                Configuration.CATEGORY_GENERAL,
+                ConfigHandler.CATEGORY_GENERAL,
                 "Force Monochrome Text",
                 false,
                 "If true, quest titles and text content will show no color. This property can be changed by the GUI.")
@@ -967,30 +963,11 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
             if (ql.getProperty(NativeProps.IS_FOLDER)) {
                 continue;
             }
-            EnumQuestVisibility vis = ql.getProperty(NativeProps.VISIBILITY);
-            if (!canEdit && vis == EnumQuestVisibility.HIDDEN) {
-                continue;
-            }
+            if (!QuestBookProgress.includesChapter(ql, playerID, canEdit)) continue;
 
-            boolean show = false;
-            boolean unlocked = false;
-            boolean complete = false;
+            boolean show = canEdit || BQ_Settings.viewMode;
             boolean allComplete = true;
             boolean pendingClaim = false;
-
-            if (canEdit) {
-                show = true;
-                unlocked = true;
-                complete = true;
-            }
-
-            if (BQ_Settings.viewMode) {
-                show = true;
-            }
-
-            if (BQ_Settings.viewModeAllQuestLine) {
-                unlocked = true;
-            }
 
             for (Map.Entry<UUID, IQuestLineEntry> qID : ql.entrySet()) {
                 IQuest q = QuestDatabase.INSTANCE.get(qID.getKey());
@@ -998,16 +975,8 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
 
                 if (allComplete && !isQuestCompletedForQuestline(playerID, q)) allComplete = false;
                 if (!pendingClaim && q.canClaimBasically(mc.thePlayer)) pendingClaim = true;
-                if (!unlocked && q.isUnlocked(playerID)) unlocked = true;
-                if (!complete && q.isComplete(playerID)) complete = true;
                 if (!show && QuestCache.isQuestShown(q, playerID, mc.thePlayer)) show = true;
-                if (unlocked && complete && show && pendingClaim && !allComplete) break;
-            }
-
-            if (vis == EnumQuestVisibility.COMPLETED && !complete) {
-                continue;
-            } else if (vis == EnumQuestVisibility.UNLOCKED && !unlocked) {
-                continue;
+                if (show && pendingClaim && !allComplete) break;
             }
 
             int val = pendingClaim ? 1 : 0;
@@ -1139,7 +1108,7 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
         } else {
             BQ_Settings.collapsedFolders.add(key);
         }
-        ConfigHandler.config.get(Configuration.CATEGORY_GENERAL, "Collapsed Folders", new String[0])
+        ConfigHandler.config.get(ConfigHandler.CATEGORY_GENERAL, "Collapsed Folders", new String[0])
             .set(BQ_Settings.collapsedFolders.toArray(new String[0]));
         ConfigHandler.config.save();
         folderAnimPending = true;
@@ -1276,49 +1245,22 @@ public class GuiQuestLines extends GuiScreenCanvas implements IPEventListener, I
     private void computeGlobalCompletion() {
         UUID playerUUId = QuestingAPI.getQuestingUUID(mc.thePlayer);
 
-        globalQuestsCompleted = 0;
-        globalTotalQuests = 0;
-
-        Set<UUID> seen = new HashSet<>();
-
-        for (Tuple2<Map.Entry<UUID, IQuestLine>, Integer> visChapter : visChapters) {
-            IQuestLine line = visChapter.getFirst()
-                .getValue();
-            for (Map.Entry<UUID, IQuestLineEntry> entry : line.entrySet()) {
-                UUID questId = entry.getKey();
-                if (!seen.add(questId)) continue; // already counted in another visible line
-
-                IQuest quest = QuestingAPI.getAPI(ApiReference.QUEST_DB)
-                    .get(questId);
-                if (quest == null) {
-                    continue;
-                }
-
-                EnumQuestVisibility vis = quest.getProperty(NativeProps.VISIBILITY);
-                if (vis == EnumQuestVisibility.HIDDEN || vis == EnumQuestVisibility.SECRET) {
-                    continue;
-                }
-
-                if (!quest.getProperty(NativeProps.COUNT_AS_QUEST)) {
-                    continue; // excluded from completion count
-                }
-
-                globalTotalQuests++;
-                if (quest.isComplete(playerUUId) || !quest.isUnlockable(playerUUId)) {
-                    globalQuestsCompleted++;
-                }
-            }
+        QuestBookProgress progress = new QuestBookProgress(playerUUId);
+        for (Tuple2<Map.Entry<UUID, IQuestLine>, Integer> chapter : visChapters) {
+            progress.addChapter(
+                chapter.getFirst()
+                    .getValue());
         }
 
         if (txGlobalCompletion != null) {
-            String percent = globalTotalQuests > 0
-                ? String.format("%.2f", globalQuestsCompleted * 100.0 / globalTotalQuests)
+            String percent = progress.total() > 0
+                ? String.format("%.2f", progress.completed() * 100.0 / progress.total())
                 : "0.00";
             txGlobalCompletion.setText(
                 QuestTranslation.translate(
                     "betterquesting.title.completion_total",
-                    globalQuestsCompleted,
-                    globalTotalQuests,
+                    progress.completed(),
+                    progress.total(),
                     percent));
         }
     }

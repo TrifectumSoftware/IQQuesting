@@ -16,6 +16,7 @@ public class BQ_Settings {
     public static String defaultDir = "config/betterquesting/";
 
     public static boolean useBookmark = true;
+    public static boolean mouseBackButton = true;
     public static boolean skipHome = false;
     public static String curTheme = "betterquesting:light";
     public static int guiWidth = -1;
@@ -69,4 +70,5 @@ public class BQ_Settings {
 
     /** Cosmetic list of collapsed quest line folder IDs. Persisted to the config file. */
     public static final Set<String> collapsedFolders = new HashSet<>();
+    public static boolean loginDatabaseCache = true;
 }
