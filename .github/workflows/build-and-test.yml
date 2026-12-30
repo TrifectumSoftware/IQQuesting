@@ -11,3 +11,106 @@ jobs:
   build-and-test:
     uses: GTNewHorizons/GTNH-Actions-Workflows/.github/workflows/build-and-test.yml@master
     secrets: inherit
+
+  update-iqpack:
+    needs: build-and-test
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') &&
+      github.repository == 'TrifectumSoftware/IQQuesting'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download compiled libraries
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ github.repository_id }}-build-libs
+          path: artifacts
+
+      - name: Checkout IQ Edition Pack
+        uses: actions/checkout@v4
+        with:
+          repository: TrifectumSoftware/IQ-Edition-Pack
+          ref: main
+          token: ${{ secrets.PACK_REPO_TOKEN }}
+          path: pack
+          lfs: true
+
+      - name: Install IQQuesting jar and push pack update
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PACK_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          JAR="$(find artifacts -type f -name 'BetterQuesting-*.jar' \
+            ! -name '*-dev.jar' ! -name '*-sources.jar' ! -name '*-api.jar' ! -name '*-api2.jar' \
+            | head -1)"
+          [ -n "$JAR" ] && [ -f "$JAR" ] || { echo "no IQQuesting jar in downloaded artifact" >&2; find artifacts -maxdepth 3 -type f; exit 1; }
+          echo "Built artifact: $JAR ($(sha256sum "$JAR" | cut -d' ' -f1))"
+
+          set +e
+          python3 - "$PWD/pack" "$JAR" <<'PY'
+          import hashlib, shutil, sys, zipfile
+          from pathlib import Path
+
+          repo = Path(sys.argv[1]); built = Path(sys.argv[2]); jar_name = built.name
+          mods = repo / "mods"
+          existing = sorted(mods.glob("BetterQuesting-*.jar"))
+          dest = mods / jar_name
+
+          def fingerprint(path):
+              z = zipfile.ZipFile(path)
+              h = hashlib.sha256()
+              for name in sorted(z.namelist()):
+                  if name.endswith("/"):
+                      continue
+                  h.update(name.encode() + b"\0" + z.read(name) + b"\0")
+              return h.hexdigest()
+
+          if len(existing) == 1 and existing[0].name == jar_name and fingerprint(existing[0]) == fingerprint(built):
+              print("IQQuesting jar content already matches the latest build; leaving pack untouched.")
+              sys.exit(0)
+
+          for old in existing:
+              if old.name != jar_name:
+                  old.unlink()
+                  print("removed old jar", old.name)
+          shutil.copy2(built, dest)
+          gi = repo / ".gitignore"
+          lines = gi.read_text().splitlines()
+          lines = [l for l in lines if not l.startswith("!mods/BetterQuesting-")]
+          esc = jar_name.replace("[", r"\[").replace("]", r"\]")
+          idx = next((i for i, l in enumerate(lines) if l.startswith("!mods/+unimixins")), len(lines))
+          lines.insert(idx, "!mods/" + esc)
+          gi.write_text("\n".join(lines) + "\n")
+          print("installed", jar_name, "sha256", hashlib.sha256(dest.read_bytes()).hexdigest())
+          sys.exit(3)
+          PY
+          RC=$?
+          set -e
+          if [ "$RC" = "0" ]; then
+            echo "No pack change needed."
+            exit 0
+          fi
+          if [ "$RC" != "3" ]; then
+            echo "jar install helper failed (rc=$RC)" >&2
+            exit 1
+          fi
+
+          cd pack
+          VER="$(unzip -p "mods/$(basename "$JAR")" mcmod.info 2>/dev/null | tr -d '\n' | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+          printf -- '- Update IQQuesting build %s\n' "${VER:-$(basename "$JAR")}" >> pack-tools/CHANGES.md
+          git config user.name "IQQuesting CI"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A mods .gitignore pack-tools/CHANGES.md
+          git commit -m "Update IQQuesting build ${VER:-$(basename "$JAR")}"
+          for attempt in 1 2 3; do
+            if git push origin main; then
+              echo "Pushed pack update; pack CI build will run automatically."
+              exit 0
+            fi
+            echo "push failed (attempt $attempt); rebasing on origin/main..."
+            git pull --rebase origin main
+          done
+          exit 1
