@@ -50,6 +50,7 @@ const state = {
   redoStack: [],
   pickerEntries: [],
   pickerCallback: null,
+  itemCatalog: null,
 };
 const BIG_OPEN = '\uE000BIG:', BIG_CLOSE = '\uE001';
 function parseLosslessJson(text) {
@@ -754,12 +755,12 @@ function setTool(tool) {
   state.drag = null;
   document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
   const hints = {
-    select: 'Drag quests to move · drag empty space to pan · Shift-click multi-select',
+    select: 'Drag quests to move, drag empty space to pan, Shift-click to multi-select',
     new: 'Click canvas to place a new quest',
-    scale: 'Drag a quest to resize · Shift constrains aspect ratio',
-    link: 'Click source quest, then target quest to toggle prerequisite',
-    copy: 'Click a quest (or selection) to duplicate it',
-    delete: 'Click a quest (or selection) to delete it'
+    scale: 'Drag a quest to resize, Shift constrains aspect ratio',
+    link: 'Click a source quest, then a target quest, to toggle a prerequisite',
+    copy: 'Click a quest or selection to duplicate it',
+    delete: 'Click a quest or selection to delete it'
   };
   if ($('toolHint')) $('toolHint').textContent = hints[tool] || '';
   canvas.style.cursor = tool === 'new' ? 'crosshair' : tool === 'delete' ? 'not-allowed' : tool === 'link' ? 'pointer' : 'default';
@@ -1005,7 +1006,7 @@ function draw() {
     }
   }
   const selCount = state.multiSelect.size;
-  $('status').textContent = `${state.selectedLine ? lineName(state.selectedLine) : 'No line'} · ${quests.size} quests${selCount ? ` · ${selCount} selected` : ''} · ${state.tool}${state.snap > 1 ? ` · snap ${state.snap}` : ''} · zoom ${state.view.zoom.toFixed(2)}`;
+  $('status').textContent = `${state.selectedLine ? lineName(state.selectedLine) : 'No line'}: ${quests.size} quests${selCount ? `, ${selCount} selected` : ''}, ${state.tool} tool${state.snap > 1 ? `, snap ${state.snap}` : ''}, zoom ${state.view.zoom.toFixed(2)}`;
 }
 function hitQuest(mx, my) {
   const em = state.entries.get(state.selectedLine) || new Map();
@@ -1172,13 +1173,173 @@ function renderItemRows(container, itemsBox, rerender, itemLabel) {
       f.appendChild(node);
       grid.appendChild(f);
     };
-    addField('Item ID', textInput(item['id:8'] || '', v => { item['id:8'] = v; state.dirty = true; }, 'minecraft:stone'));
-    addField('Meta', numInput(item['Damage:2'] || 0, v => { item['Damage:2'] = v | 0; state.dirty = true; }));
+    const idInput = textInput(item['id:8'] || '', v => { item['id:8'] = v; state.dirty = true; }, 'Search item name or ID');
+    const metaInput = numInput(item['Damage:2'] || 0, v => { item['Damage:2'] = v | 0; state.dirty = true; });
+    addField('Item ID', idInput);
+    addField('Meta', metaInput);
     addField('Count', numInput(item['Count:3'] || 1, v => { item['Count:3'] = v | 0; state.dirty = true; }));
     addField('OreDict', textInput(item['OreDict:8'] || '', v => { item['OreDict:8'] = v; state.dirty = true; }, ''));
+    attachItemAutocomplete(idInput, metaInput);
     row.appendChild(grid);
     container.appendChild(row);
   }
+}
+let itemCatalogPromise = null;
+let acMenu = null;
+let acState = null;
+function loadItemCatalog() {
+  if (state.itemCatalog) return Promise.resolve(state.itemCatalog);
+  if (!itemCatalogPromise) {
+    itemCatalogPromise = fetch('/assets/items/catalog.tsv')
+      .then(r => { if (!r.ok) throw new Error('catalog load failed'); return r.text(); })
+      .then(text => {
+        const rows = [];
+        for (const line of text.split('\n')) {
+          if (!line) continue;
+          const parts = line.split('\t');
+          if (parts.length < 3) continue;
+          const id = parts[0], damage = Number(parts[1]) || 0, name = parts[2].replace(/§./g, '');
+          rows.push({ id, damage, name, search: `${id} ${name} #${damage}`.toLowerCase() });
+        }
+        state.itemCatalog = rows;
+        return rows;
+      })
+      .catch(() => { itemCatalogPromise = null; return []; });
+  }
+  return itemCatalogPromise;
+}
+function ensureAcMenu() {
+  if (acMenu) return acMenu;
+  acMenu = el('div', 'autocomplete hidden');
+  acMenu.id = 'autocompleteMenu';
+  document.body.appendChild(acMenu);
+  return acMenu;
+}
+function closeAutocomplete() {
+  if (acMenu) acMenu.classList.add('hidden');
+  acState = null;
+}
+function positionAutocomplete(input) {
+  if (!acMenu) return;
+  const r = input.getBoundingClientRect();
+  const width = Math.max(r.width, 300);
+  acMenu.style.left = Math.min(window.innerWidth - width - 8, Math.max(8, r.left)) + 'px';
+  const below = window.innerHeight - r.bottom - 8;
+  const height = Math.min(260, Math.max(120, below > 180 ? below : r.top - 8));
+  acMenu.style.width = width + 'px';
+  acMenu.style.top = (below > 180 ? r.bottom + 2 : Math.max(8, r.top - height - 2)) + 'px';
+  acMenu.style.maxHeight = height + 'px';
+}
+function filterItemCatalog(query) {
+  const q = (query || '').trim().toLowerCase();
+  let rows = state.itemCatalog || [];
+  if (q) rows = rows.filter(r => r.search.includes(q));
+  const scored = rows.map(r => {
+    const id = r.id.toLowerCase(), name = r.name.toLowerCase();
+    let score = 20;
+    if (id === q) score = 100;
+    else if (name === q) score = 95;
+    else if (id.startsWith(q)) score = 80;
+    else if (name.startsWith(q)) score = 70;
+    else if (name.includes(q)) score = 50;
+    else if (id.includes(q)) score = 40;
+    return { r, score };
+  });
+  scored.sort((a, b) => b.score - a.score || a.r.name.localeCompare(b.r.name) || a.r.damage - b.r.damage);
+  return scored.slice(0, 60).map(x => x.r);
+}
+function renderAutoMenu(query) {
+  if (!acMenu || !acState) return;
+  const rows = filterItemCatalog(query);
+  acState.rows = rows;
+  acState.active = rows.length ? 0 : -1;
+  acMenu.innerHTML = '';
+  if (!rows.length) {
+    acMenu.appendChild(el('div', 'autocomplete-row', 'No matching items'));
+    return;
+  }
+  const cells = state.itemIndex.icons || {};
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const row = el('div', 'autocomplete-row' + (i === acState.active ? ' active' : ''));
+    const pos = cells[`${r.id}#${r.damage}`] || cells[`${r.id}#0`] || cells[r.id];
+    if (pos) {
+      const ic = el('div', 'autocomplete-icon');
+      const cell = state.itemIndex.cell || 64;
+      const scale = 20 / cell;
+      ic.style.backgroundImage = "url('/assets/items/atlas.webp')";
+      ic.style.backgroundSize = `${(state.itemIndex.width || 1024) * scale}px ${(state.itemIndex.height || 896) * scale}px`;
+      ic.style.backgroundPosition = `-${pos[0] * scale}px -${pos[1] * scale}px`;
+      row.appendChild(ic);
+    }
+    const text = el('div', 'autocomplete-text');
+    text.appendChild(el('div', 'autocomplete-name', r.name));
+    text.appendChild(el('div', 'autocomplete-id', r.id + (r.damage ? ` #${r.damage}` : '')));
+    row.appendChild(text);
+    row.onmousedown = (ev) => ev.preventDefault();
+    row.onclick = () => selectAutoItem(r);
+    row.onmouseenter = () => {
+      acState.active = i;
+      [...acMenu.children].forEach((c, j) => c.classList.toggle('active', j === i));
+    };
+    acMenu.appendChild(row);
+  }
+}
+function selectAutoItem(row) {
+  const st = acState;
+  if (!st) return;
+  const input = st.input, metaInput = st.metaInput;
+  input.value = row.id;
+  if (metaInput) {
+    metaInput.value = row.damage;
+    metaInput.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  if (st.onPick) st.onPick(row);
+  closeAutocomplete();
+  input.blur();
+}
+async function showAutocomplete(input, metaInput, onPick) {
+  ensureAcMenu();
+  acState = { input, metaInput, onPick, rows: [], active: -1 };
+  acMenu.classList.remove('hidden');
+  acMenu.innerHTML = '<div class="autocomplete-row">Loading item list...</div>';
+  positionAutocomplete(input);
+  const rows = await loadItemCatalog();
+  if (!acState || acState.input !== input) return;
+  if (!rows.length) {
+    acMenu.innerHTML = '<div class="autocomplete-row">Item list unavailable</div>';
+    return;
+  }
+  renderAutoMenu(input.value);
+}
+function attachItemAutocomplete(input, metaInput, onPick) {
+  input.autocomplete = 'off';
+  input.addEventListener('focus', () => showAutocomplete(input, metaInput, onPick));
+  input.addEventListener('input', () => showAutocomplete(input, metaInput, onPick));
+  input.addEventListener('blur', () => setTimeout(() => {
+    if (acState && acState.input === input) closeAutocomplete();
+  }, 150));
+  input.addEventListener('keydown', (ev) => {
+    if (!acMenu || acMenu.classList.contains('hidden') || !acState || acState.input !== input) return;
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      if (!acState.rows.length) return;
+      const dir = ev.key === 'ArrowDown' ? 1 : -1;
+      acState.active = (acState.active + dir + acState.rows.length) % acState.rows.length;
+      [...acMenu.children].forEach((c, j) => c.classList.toggle('active', j === acState.active));
+      const activeEl = acMenu.children[acState.active];
+      if (activeEl && activeEl.scrollIntoView) activeEl.scrollIntoView({ block: 'nearest' });
+    } else if (ev.key === 'Enter') {
+      if (acState.rows.length && acState.active >= 0) {
+        ev.preventDefault();
+        selectAutoItem(acState.rows[acState.active]);
+      }
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      closeAutocomplete();
+    }
+  });
 }
 function renderRewardEditor() {
   const list = $('rewardList');
@@ -1275,7 +1436,7 @@ function renderPrereqEditor() {
         const tq = state.quests.get(qid);
         if (!tq) continue;
         seen.add(qid);
-        options.push({ id: qid, label: questProp(tq, 'name:8', qid) + (lname ? ` — ${lname}` : '') });
+        options.push({ id: qid, label: questProp(tq, 'name:8', qid) + (lname ? ` - ${lname}` : '') });
       }
     }
     options.sort((a, b) => a.label.localeCompare(b.label));
@@ -1474,32 +1635,7 @@ function renderTaskEditor() {
     const itemsBox = task['requiredItems:9'];
     if (itemsBox && typeof itemsBox === 'object') {
       const itemsWrap = el('div', 'task-items');
-      const items = Object.entries(itemsBox)
-        .filter(([k, v]) => v && typeof v === 'object')
-        .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
-      for (const [ik, item] of items) {
-        const row = el('div', 'item-row');
-        const rowHead = el('div', 'item-row-head');
-        rowHead.appendChild(el('span', 'mini-label', 'Required item'));
-        const rmItem = el('button', 'tiny-btn', '×');
-        rmItem.type = 'button';
-        rmItem.onclick = () => { delete itemsBox[ik]; renderTaskEditor(); state.dirty = true; };
-        rowHead.appendChild(rmItem);
-        row.appendChild(rowHead);
-        const grid = el('div', 'task-grid');
-        const addField = (label, node) => {
-          const f = el('label', 'mini-field');
-          f.appendChild(el('span', '', label));
-          f.appendChild(node);
-          grid.appendChild(f);
-        };
-        addField('Item ID', textInput(item['id:8'] || '', v => { item['id:8'] = v; state.dirty = true; }, 'minecraft:stone'));
-        addField('Meta', numInput(item['Damage:2'] || 0, v => { item['Damage:2'] = v | 0; state.dirty = true; }));
-        addField('Count', numInput(item['Count:3'] || 1, v => { item['Count:3'] = v | 0; state.dirty = true; }));
-        addField('OreDict', textInput(item['OreDict:8'] || '', v => { item['OreDict:8'] = v; state.dirty = true; }, ''));
-        row.appendChild(grid);
-        itemsWrap.appendChild(row);
-      }
+      renderItemRows(itemsWrap, itemsBox, renderTaskEditor, 'Required item');
       const addItem = el('button', 'tiny-btn', '+ Item');
       addItem.type = 'button';
       addItem.onclick = () => {
@@ -1550,7 +1686,12 @@ function setupEditor() {
   const nameEl = $('fName'), descEl = $('fDesc');
   if (nameEl) nameEl.addEventListener('focus', () => { state.lastTextField = nameEl; });
   if (descEl) descEl.addEventListener('focus', () => { state.lastTextField = descEl; });
-  if ($('fIcon')) $('fIcon').addEventListener('input', () => { state.questIconObj = null; });
+  if ($('fIcon')) {
+    $('fIcon').addEventListener('input', () => { state.questIconObj = null; });
+    attachItemAutocomplete($('fIcon'), null, item => {
+      state.questIconObj = { 'Count:3': 1, 'Damage:2': item.damage, 'OreDict:8': '', 'id:8': item.id };
+    });
+  }
   if ($('fIconPick')) $('fIconPick').onclick = () => openIconPicker(icon => {
     state.questIconObj = cloneJson(icon);
     $('fIcon').value = icon['id:8'];
@@ -1570,7 +1711,12 @@ function setupEditor() {
   if ($('lineCancel')) $('lineCancel').onclick = closeLineModal;
   if ($('lineCancelX')) $('lineCancelX').onclick = closeLineModal;
   if ($('lineSave')) $('lineSave').onclick = saveLineModal;
-  if ($('lIcon')) $('lIcon').addEventListener('input', () => { state.lineIconObj = null; });
+  if ($('lIcon')) {
+    $('lIcon').addEventListener('input', () => { state.lineIconObj = null; });
+    attachItemAutocomplete($('lIcon'), null, item => {
+      state.lineIconObj = { 'Count:3': 1, 'Damage:2': item.damage, 'OreDict:8': '', 'id:8': item.id };
+    });
+  }
   if ($('lIconPick')) $('lIconPick').onclick = () => openIconPicker(icon => {
     state.lineIconObj = cloneJson(icon);
     $('lIcon').value = icon['id:8'];
@@ -1601,12 +1747,12 @@ function setupEditor() {
 }
 function updateToolHint() {
   const hints = {
-    select: 'Drag quests to move · drag empty space to pan · Shift-click multi-select',
+    select: 'Drag quests to move, drag empty space to pan, Shift-click to multi-select',
     new: 'Click canvas to place a new quest',
-    scale: 'Drag a quest to resize · Shift constrains aspect ratio',
-    link: 'Click source quest, then target quest to toggle prerequisite',
-    copy: 'Click a quest (or selection) to duplicate it',
-    delete: 'Click a quest (or selection) to delete it'
+    scale: 'Drag a quest to resize, Shift constrains aspect ratio',
+    link: 'Click a source quest, then a target quest, to toggle a prerequisite',
+    copy: 'Click a quest or selection to duplicate it',
+    delete: 'Click a quest or selection to delete it'
   };
   if ($('toolHint')) $('toolHint').textContent = hints[state.tool] || '';
 }
@@ -1724,7 +1870,7 @@ async function loadWorking() {
   state.drag = null;
   $('editor').classList.add('hidden');
   updateHistoryButtons();
-  $('meta').textContent = `working v${state.version} · ${state.quests.size} quests · ${[...state.lines.keys()].filter(l => !isFolder(l)).length} lines`;
+  $('meta').textContent = `working v${state.version} (${state.quests.size} quests, ${[...state.lines.keys()].filter(l => !isFolder(l)).length} lines)`;
   renderLineList();
   fitView();
   draw();
@@ -1740,7 +1886,7 @@ async function saveWorking(publish) {
     });
     state.version = data.version;
     state.dirty = false;
-    $('meta').textContent = `working v${state.version} · ${state.quests.size} quests`;
+    $('meta').textContent = `working v${state.version} (${state.quests.size} quests)`;
     toast(publish ? `Published stable release ${data.release_id || ''}` : `Saved version ${state.version}`);
     draw();
   } catch (e) {
@@ -2045,5 +2191,7 @@ window.addEventListener('keydown', (ev) => {
     }
   }
 });
+window.addEventListener('scroll', () => closeAutocomplete(), true);
+window.addEventListener('resize', () => closeAutocomplete());
 setupEditor();
 init();
