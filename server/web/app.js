@@ -32,9 +32,78 @@ const state = {
   dirty: false,
   drawPending: false,
   editorTasks: {},
+  editorRewards: {},
+  editorPreReqs: {},
   rawSnapshot: '',
   lastTextField: null,
+  questIconObj: null,
+  lineIconObj: null,
+  activeTab: 'general',
+  tool: 'select',
+  snap: 4,
+  showGrid: true,
+  linkSource: null,
+  drag: null,
+  multiSelect: new Set(),
+  hoverScreen: null,
+  undoStack: [],
+  redoStack: [],
+  pickerEntries: [],
+  pickerCallback: null,
 };
+const BIG_OPEN = '\uE000BIG:', BIG_CLOSE = '\uE001';
+function parseLosslessJson(text) {
+  let out = '', inStr = false, esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; out += ch; continue; }
+    if (ch === '-' || (ch >= '0' && ch <= '9')) {
+      const m = text.slice(i).match(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/);
+      if (m) {
+        const tok = m[0];
+        if (!/[.eE]/.test(tok)) {
+          try {
+            const bi = BigInt(tok);
+            if (bi > 9007199254740991n || bi < -9007199254740991n) {
+              out += JSON.stringify(BIG_OPEN + tok + BIG_CLOSE);
+              i += tok.length - 1;
+              continue;
+            }
+          } catch (e) {}
+        }
+        out += tok;
+        i += tok.length - 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return JSON.parse(out, (k, v) => {
+    if (typeof v === 'string' && v.startsWith(BIG_OPEN) && v.endsWith(BIG_CLOSE)) {
+      const raw = v.slice(BIG_OPEN.length, v.length - BIG_CLOSE.length);
+      if (/^-?\d+$/.test(raw)) return BigInt(raw);
+    }
+    return v;
+  });
+}
+function stringifyLossless(obj, space) {
+  const json = JSON.stringify(obj, (k, v) => typeof v === 'bigint' ? BIG_OPEN + v.toString() + BIG_CLOSE : v, space);
+  return json.replace(/"\uE000BIG:(-?\d+)\uE001"/g, '$1');
+}
+function randomBqId() {
+  const hi = BigInt(Math.floor(Math.random() * 0x100000000));
+  const lo = BigInt(Math.floor(Math.random() * 0x100000000));
+  let v = (hi << 32n) | lo;
+  if (v >= (1n << 63n)) v -= (1n << 64n);
+  return v;
+}
 const COLORS = [
   '#000000','#0000AA','#00AA00','#00AAAA','#AA0000','#AA00AA','#AA5500','#AAAAAA',
   '#555555','#5555FF','#55FF55','#55FFFF','#FF5555','#FF55FF','#FFAA00','#FFFFFF'
@@ -433,6 +502,279 @@ function wrapMinecraftText(text, maxWidth) {
   }
   return out;
 }
+function snapValue(v) {
+  const s = Math.max(1, Number(state.snap) || 1);
+  return Math.round(v / s) * s;
+}
+function snapshotData() {
+  return {
+    quests: [...state.quests].map(([k, v]) => [k, cloneJson(v)]),
+    lines: [...state.lines].map(([k, v]) => [k, cloneJson(v)]),
+    entries: [...state.entries].map(([lid, em]) => [lid, [...em].map(([q, e]) => [q, cloneJson(e)])]),
+    lineOrder: [...state.lineOrder],
+    selectedLine: state.selectedLine,
+    selectedQuest: state.selectedQuest
+  };
+}
+function restoreData(snap) {
+  state.quests = new Map(snap.quests.map(([k, v]) => [k, v]));
+  state.lines = new Map(snap.lines.map(([k, v]) => [k, v]));
+  state.entries = new Map(snap.entries.map(([lid, arr]) => [lid, new Map(arr)]));
+  state.lineOrder = [...snap.lineOrder];
+  state.selectedLine = snap.selectedLine;
+  state.multiSelect = new Set();
+  state.linkSource = null;
+  state.selectedQuest = snap.selectedQuest && (state.entries.get(state.selectedLine) || new Map()).has(snap.selectedQuest) ? snap.selectedQuest : null;
+  if (state.selectedQuest) {
+    state.multiSelect.add(state.selectedQuest);
+    selectQuest(state.selectedQuest);
+  } else {
+    $('editor').classList.add('hidden');
+  }
+  renderLineList();
+  updateHistoryButtons();
+  scheduleDraw();
+}
+function recordHistory(snap) {
+  if (!snap) return;
+  state.undoStack.push(snap);
+  if (state.undoStack.length > 25) state.undoStack.shift();
+  state.redoStack = [];
+  updateHistoryButtons();
+}
+function pushHistory() { recordHistory(snapshotData()); }
+function undo() {
+  if (!state.undoStack.length) return;
+  state.redoStack.push(snapshotData());
+  restoreData(state.undoStack.pop());
+  state.dirty = true;
+  toast('Undo');
+}
+function redo() {
+  if (!state.redoStack.length) return;
+  state.undoStack.push(snapshotData());
+  restoreData(state.redoStack.pop());
+  state.dirty = true;
+  toast('Redo');
+}
+function updateHistoryButtons() {
+  if ($('undoBtn')) $('undoBtn').disabled = state.undoStack.length === 0;
+  if ($('redoBtn')) $('redoBtn').disabled = state.redoStack.length === 0;
+}
+function nextMapKey(obj) {
+  let i = 0;
+  while (obj && obj[`${i}:10`]) i++;
+  return `${i}:10`;
+}
+function newQuestIdPair() {
+  const hi = randomBqId(), lo = randomBqId();
+  return { hi, lo, key: `${hi}:${lo}` };
+}
+function newQuestTemplate(pair) {
+  return {
+    'preRequisites:9': {},
+    'properties:10': {
+      'betterquesting:10': {
+        'autoClaim:1': 0,
+        'completion_animation:8': 'default',
+        'completion_particle:8': 'default',
+        'confetti_icon:10': { 'Count:3': 0, 'Damage:2': 0, 'OreDict:8': '', 'id:8': 'minecraft:stick' },
+        'countAsQuest:1': 1,
+        'desc:8': 'New quest',
+        'globalShare:1': 0,
+        'icon:10': { 'Count:3': 1, 'Damage:2': 0, 'OreDict:8': '', 'id:8': 'betterquesting:placeholder' },
+        'isMain:1': 0,
+        'isSilent:1': 0,
+        'lockedProgress:1': 0,
+        'name:8': 'New Quest',
+        'questLogic:8': 'AND',
+        'repeatTime:3': -1,
+        'repeat_relative:1': 1,
+        'simultaneous:1': 0,
+        'taskLogic:8': 'AND',
+        'visibility:8': 'NORMAL'
+      }
+    },
+    'questIDHigh:4': pair.hi,
+    'questIDLow:4': pair.lo,
+    'rewards:9': {},
+    'tasks:9': {}
+  };
+}
+function setSelection(ids, primary = null) {
+  const entries = state.entries.get(state.selectedLine) || new Map();
+  const valid = [...new Set(ids || [])].filter(id => entries.has(id));
+  state.multiSelect = new Set(valid);
+  const p = primary && valid.includes(primary) ? primary : (valid[valid.length - 1] || null);
+  if (p) selectQuest(p);
+  else {
+    state.selectedQuest = null;
+    $('editor').classList.add('hidden');
+  }
+  scheduleDraw();
+}
+function createQuestAt(worldX, worldY) {
+  if (!state.selectedLine) return;
+  const entries = state.entries.get(state.selectedLine);
+  if (!entries) return;
+  pushHistory();
+  const pair = newQuestIdPair();
+  const q = newQuestTemplate(pair);
+  entries.set(pair.key, {
+    'questIDHigh:4': pair.hi, 'questIDLow:4': pair.lo,
+    'x:3': snapValue(worldX), 'y:3': snapValue(worldY), 'sizeX:3': 24, 'sizeY:3': 24
+  });
+  state.quests.set(pair.key, q);
+  state.dirty = true;
+  setSelection([pair.key], pair.key);
+  renderLineList();
+  toast('Added new quest');
+  return pair.key;
+}
+function deleteQuests(ids) {
+  const entries = state.entries.get(state.selectedLine) || new Map();
+  const alive = ids.filter(id => entries.has(id));
+  if (!alive.length) return;
+  pushHistory();
+  const dead = new Set(alive);
+  for (const id of alive) {
+    entries.delete(id);
+    state.quests.delete(id);
+  }
+  for (const em of state.entries.values()) {
+    for (const id of alive) em.delete(id);
+  }
+  for (const q of state.quests.values()) {
+    const pre = q['preRequisites:9'];
+    if (!pre || typeof pre !== 'object') continue;
+    for (const [k, ref] of Object.entries(pre)) {
+      if (ref && typeof ref === 'object' && dead.has(idKey(ref))) delete pre[k];
+    }
+  }
+  state.dirty = true;
+  setSelection([], null);
+  renderLineList();
+  toast(alive.length > 1 ? `Deleted ${alive.length} quests` : 'Deleted quest');
+}
+function duplicateQuests(ids) {
+  const entries = state.entries.get(state.selectedLine) || new Map();
+  const alive = ids.filter(id => entries.has(id) && state.quests.has(id));
+  if (!alive.length) return;
+  pushHistory();
+  const remap = new Map();
+  for (const id of alive) remap.set(id, newQuestIdPair());
+  const newIds = [];
+  for (const id of alive) {
+    const pair = remap.get(id);
+    const srcQ = state.quests.get(id);
+    const srcE = entries.get(id);
+    const q = cloneJson(srcQ);
+    q['questIDHigh:4'] = pair.hi;
+    q['questIDLow:4'] = pair.lo;
+    const pre = q['preRequisites:9'];
+    if (pre && typeof pre === 'object') {
+      for (const ref of Object.values(pre)) {
+        if (ref && typeof ref === 'object') {
+          const oldId = idKey(ref);
+          if (remap.has(oldId)) {
+            ref['questIDHigh:4'] = remap.get(oldId).hi;
+            ref['questIDLow:4'] = remap.get(oldId).lo;
+          }
+        }
+      }
+    }
+    const e = cloneJson(srcE);
+    e['questIDHigh:4'] = pair.hi;
+    e['questIDLow:4'] = pair.lo;
+    e['x:3'] = getNum(srcE, 'x:3') + 12;
+    e['y:3'] = getNum(srcE, 'y:3') + 12;
+    entries.set(pair.key, e);
+    state.quests.set(pair.key, q);
+    newIds.push(pair.key);
+  }
+  state.dirty = true;
+  setSelection(newIds, newIds[newIds.length - 1]);
+  renderLineList();
+  toast(newIds.length > 1 ? `Duplicated ${newIds.length} quests` : 'Duplicated quest');
+}
+function questDependsOn(startId, targetId, seen = new Set()) {
+  if (startId === targetId) return true;
+  if (seen.has(startId)) return false;
+  seen.add(startId);
+  const q = state.quests.get(startId);
+  const pre = q && q['preRequisites:9'];
+  if (!pre || typeof pre !== 'object') return false;
+  for (const ref of Object.values(pre)) {
+    if (!ref || typeof ref !== 'object') continue;
+    if (questDependsOn(idKey(ref), targetId, seen)) return true;
+  }
+  return false;
+}
+function handleLinkClick(id) {
+  if (!state.linkSource) {
+    state.linkSource = id;
+    if (!state.multiSelect.has(id)) setSelection([id], id);
+    toast('Link: choose the target quest');
+    scheduleDraw();
+    return;
+  }
+  const src = state.linkSource;
+  state.linkSource = null;
+  if (src === id) { scheduleDraw(); return; }
+  const qsrc = state.quests.get(src), qtgt = state.quests.get(id);
+  if (!qsrc || !qtgt) { scheduleDraw(); return; }
+  const pre = qtgt['preRequisites:9'] || (qtgt['preRequisites:9'] = {});
+  let existingKey = null;
+  for (const [k, ref] of Object.entries(pre)) {
+    if (ref && typeof ref === 'object' && idKey(ref) === src) existingKey = k;
+  }
+  if (existingKey) {
+    pushHistory();
+    delete pre[existingKey];
+    state.dirty = true;
+    toast('Prerequisite removed');
+  } else {
+    if (questDependsOn(src, id)) {
+      toast('That would create a prerequisite loop');
+      scheduleDraw();
+      return;
+    }
+    pushHistory();
+    pre[nextMapKey(pre)] = { 'questIDHigh:4': qsrc['questIDHigh:4'], 'questIDLow:4': qsrc['questIDLow:4'] };
+    state.dirty = true;
+    toast('Prerequisite added');
+  }
+  if (state.selectedQuest === id) selectQuest(id);
+  renderLineList();
+  scheduleDraw();
+}
+function setTool(tool) {
+  state.tool = tool;
+  state.linkSource = null;
+  state.drag = null;
+  document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
+  const hints = {
+    select: 'Drag quests to move · drag empty space to pan · Shift-click multi-select',
+    new: 'Click canvas to place a new quest',
+    scale: 'Drag a quest to resize · Shift constrains aspect ratio',
+    link: 'Click source quest, then target quest to toggle prerequisite',
+    copy: 'Click a quest (or selection) to duplicate it',
+    delete: 'Click a quest (or selection) to delete it'
+  };
+  if ($('toolHint')) $('toolHint').textContent = hints[tool] || '';
+  canvas.style.cursor = tool === 'new' ? 'crosshair' : tool === 'delete' ? 'not-allowed' : tool === 'link' ? 'pointer' : 'default';
+  scheduleDraw();
+}
+function zoomCanvas(factor) {
+  const rect = canvas.getBoundingClientRect();
+  const mx = rect.width / 2, my = rect.height / 2;
+  const before = screenToWorld(mx, my);
+  state.view.zoom = Math.max(0.15, Math.min(6, state.view.zoom * factor));
+  const after = screenToWorld(mx, my);
+  state.view.x += (after.x - before.x) * state.view.zoom;
+  state.view.y += (after.y - before.y) * state.view.zoom;
+  scheduleDraw();
+}
 function fitView() {
   const lid = state.selectedLine;
   const em = state.entries.get(lid);
@@ -500,6 +842,33 @@ function drawIcon(icon, x, y, size) {
   ctx.strokeStyle = '#6b7c91';
   ctx.strokeRect(x + .5, y + .5, size - 1, size - 1);
 }
+function drawGridOverlay(rect) {
+  const s = Math.max(1, Number(state.snap) || 1);
+  if (s <= 1) return;
+  const tl = screenToWorld(0, 0), br = screenToWorld(rect.width, rect.height);
+  const major = s * 4;
+  ctx.save();
+  ctx.lineWidth = 1;
+  for (let x = Math.floor(tl.x / s) * s; x <= br.x; x += s) {
+    const sx = Math.round(x * state.view.zoom + state.view.x) + 0.5;
+    const isMajor = Math.abs(x % major) < 1e-6;
+    ctx.strokeStyle = isMajor ? 'rgba(70,45,20,0.18)' : 'rgba(70,45,20,0.07)';
+    ctx.beginPath();
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx, rect.height);
+    ctx.stroke();
+  }
+  for (let y = Math.floor(tl.y / s) * s; y <= br.y; y += s) {
+    const sy = Math.round(y * state.view.zoom + state.view.y) + 0.5;
+    const isMajor = Math.abs(y % major) < 1e-6;
+    ctx.strokeStyle = isMajor ? 'rgba(70,45,20,0.18)' : 'rgba(70,45,20,0.07)';
+    ctx.beginPath();
+    ctx.moveTo(0, sy);
+    ctx.lineTo(rect.width, sy);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 function draw() {
   const rect = canvas.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
@@ -514,6 +883,7 @@ function draw() {
     ctx.fillStyle = '#fbf3df';
     ctx.fillRect(0, 0, rect.width, rect.height);
   }
+  if (state.showGrid) drawGridOverlay(rect);
   const em = state.entries.get(state.selectedLine) || new Map();
   const quests = em;
   const positions = new Map();
@@ -548,7 +918,7 @@ function draw() {
     const p = positions.get(qid);
     if (!p) continue;
     const q = state.quests.get(qid);
-    const selected = qid === state.selectedQuest;
+    const selected = state.multiSelect.has(qid) || qid === state.selectedQuest;
     const hover = qid === state.hoverQuest;
     const isMain = q && getNum(q['properties:10']?.['betterquesting:10'] || {}, 'isMain:1', 0) === 1;
     const frameKey = isMain ? 'betterquesting:quest_main_0' : (selected ? 'betterquesting:quest_norm_2' : hover ? 'betterquesting:quest_norm_1' : 'betterquesting:quest_norm_0');
@@ -561,8 +931,42 @@ function draw() {
     const pad = Math.max(2, 4 * state.view.zoom);
     const isz = Math.max(4, Math.min(p.w, p.h) - pad * 2);
     drawIcon(questProp(q, 'icon:10'), p.x + (p.w - isz) / 2, p.y + (p.h - isz) / 2, isz);
+    if (state.multiSelect.has(qid)) {
+      ctx.save();
+      ctx.strokeStyle = '#37c978';
+      ctx.lineWidth = Math.max(1.5, state.view.zoom);
+      ctx.strokeRect(p.x + 1, p.y + 1, Math.max(1, p.w - 2), Math.max(1, p.h - 2));
+      ctx.restore();
+    }
+    if (state.tool === 'scale' && (state.multiSelect.has(qid) || qid === state.selectedQuest)) {
+      const hs = Math.max(6, 8 * state.view.zoom);
+      ctx.save();
+      ctx.fillStyle = '#37c978';
+      ctx.strokeStyle = '#102018';
+      ctx.lineWidth = 1;
+      ctx.fillRect(p.x + p.w - hs, p.y + p.h - hs, hs, hs);
+      ctx.strokeRect(p.x + p.w - hs + 0.5, p.y + p.h - hs + 0.5, hs - 1, hs - 1);
+      ctx.restore();
+    }
   }
-  if (state.hoverQuest) {
+  if (state.tool === 'link' && state.linkSource) {
+    const le = em.get(state.linkSource);
+    if (le) {
+      const lp = worldToScreen(getNum(le, 'x:3') + getNum(le, 'sizeX:3', 24) / 2, getNum(le, 'y:3') + getNum(le, 'sizeY:3', 24) / 2);
+      const tgt = state.hoverScreen || lp;
+      ctx.save();
+      ctx.strokeStyle = '#37c978';
+      ctx.lineWidth = Math.max(1.5, state.view.zoom * 1.5);
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(lp.x, lp.y);
+      ctx.lineTo(tgt.x, tgt.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+  if (state.hoverQuest && !state.drag) {
     const q = state.quests.get(state.hoverQuest);
     const e = em.get(state.hoverQuest);
     if (q && e) {
@@ -600,7 +1004,8 @@ function draw() {
       ctx.restore();
     }
   }
-  $('status').textContent = `${state.selectedLine ? lineName(state.selectedLine) : 'No line'} · ${quests.size} quests · zoom ${state.view.zoom.toFixed(2)}`;
+  const selCount = state.multiSelect.size;
+  $('status').textContent = `${state.selectedLine ? lineName(state.selectedLine) : 'No line'} · ${quests.size} quests${selCount ? ` · ${selCount} selected` : ''} · ${state.tool}${state.snap > 1 ? ` · snap ${state.snap}` : ''} · zoom ${state.view.zoom.toFixed(2)}`;
 }
 function hitQuest(mx, my) {
   const em = state.entries.get(state.selectedLine) || new Map();
@@ -644,6 +1049,9 @@ function renderLineList() {
     row.onclick = () => {
       state.selectedLine = lid;
       state.selectedQuest = null;
+      state.multiSelect = new Set();
+      state.linkSource = null;
+      state.drag = null;
       $('editor').classList.add('hidden');
       state.sideOpen = false;
       $('linesPanel').classList.remove('open');
@@ -670,7 +1078,7 @@ function el(tag, cls, text) {
   if (text !== undefined) e.textContent = text;
   return e;
 }
-function cloneJson(v) { return JSON.parse(JSON.stringify(v == null ? {} : v)); }
+function cloneJson(v) { return parseLosslessJson(stringifyLossless(v == null ? {} : v)); }
 function buildPalette() {
   const pal = $('colorPalette');
   if (!pal) return;
@@ -725,6 +1133,302 @@ function normalizedTasks(tasks) {
     out[`${i}:10`] = copy;
   });
   return out;
+}
+function normalizedRewards(rewards) {
+  const out = {};
+  sortedTaskEntries(rewards).forEach(([, r], i) => {
+    const copy = cloneJson(r);
+    copy['index:3'] = i;
+    const items = copy['rewards:9'];
+    if (items && typeof items === 'object') {
+      const sorted = Object.entries(items)
+        .filter(([k, v]) => v && typeof v === 'object')
+        .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+      const io = {};
+      sorted.forEach(([, item], j) => { io[`${j}:10`] = item; });
+      copy['rewards:9'] = io;
+    }
+    out[`${i}:10`] = copy;
+  });
+  return out;
+}
+function renderItemRows(container, itemsBox, rerender, itemLabel) {
+  const items = Object.entries(itemsBox)
+    .filter(([k, v]) => v && typeof v === 'object')
+    .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+  for (const [ik, item] of items) {
+    const row = el('div', 'item-row');
+    const rowHead = el('div', 'item-row-head');
+    rowHead.appendChild(el('span', 'mini-label', itemLabel || 'Item'));
+    const rmItem = el('button', 'tiny-btn', '×');
+    rmItem.type = 'button';
+    rmItem.onclick = () => { delete itemsBox[ik]; rerender(); state.dirty = true; };
+    rowHead.appendChild(rmItem);
+    row.appendChild(rowHead);
+    const grid = el('div', 'task-grid');
+    const addField = (label, node) => {
+      const f = el('label', 'mini-field');
+      f.appendChild(el('span', '', label));
+      f.appendChild(node);
+      grid.appendChild(f);
+    };
+    addField('Item ID', textInput(item['id:8'] || '', v => { item['id:8'] = v; state.dirty = true; }, 'minecraft:stone'));
+    addField('Meta', numInput(item['Damage:2'] || 0, v => { item['Damage:2'] = v | 0; state.dirty = true; }));
+    addField('Count', numInput(item['Count:3'] || 1, v => { item['Count:3'] = v | 0; state.dirty = true; }));
+    addField('OreDict', textInput(item['OreDict:8'] || '', v => { item['OreDict:8'] = v; state.dirty = true; }, ''));
+    row.appendChild(grid);
+    container.appendChild(row);
+  }
+}
+function renderRewardEditor() {
+  const list = $('rewardList');
+  if (!list) return;
+  list.innerHTML = '';
+  const rewards = state.editorRewards || {};
+  const entries = sortedTaskEntries(rewards);
+  if (!entries.length) list.appendChild(el('div', 'hint', 'No rewards yet.'));
+  for (const [key, reward] of entries) {
+    const card = el('div', 'task-card');
+    const head = el('div', 'task-head');
+    head.appendChild(el('span', 'task-type', reward['rewardID:8'] || 'reward'));
+    const rm = el('button', 'tiny-btn', 'Remove');
+    rm.type = 'button';
+    rm.onclick = () => { delete rewards[key]; renderRewardEditor(); state.dirty = true; };
+    head.appendChild(rm);
+    card.appendChild(head);
+    const itemsBox = reward['rewards:9'];
+    if (itemsBox && typeof itemsBox === 'object') {
+      const itemsWrap = el('div', 'task-items');
+      renderItemRows(itemsWrap, itemsBox, renderRewardEditor, 'Reward item');
+      const addItem = el('button', 'tiny-btn', '+ Item');
+      addItem.type = 'button';
+      addItem.onclick = () => {
+        itemsBox[nextMapKey(itemsBox)] = { 'Count:3': 1, 'Damage:2': 0, 'OreDict:8': '', 'id:8': 'minecraft:stone' };
+        renderRewardEditor();
+        state.dirty = true;
+      };
+      itemsWrap.appendChild(addItem);
+      card.appendChild(itemsWrap);
+      const flags = el('div', 'task-flags');
+      flags.appendChild(checkBox('ignore disabled', !!reward['ignoreDisabled:1'], v => { reward['ignoreDisabled:1'] = v; state.dirty = true; }));
+      card.appendChild(flags);
+    }
+    list.appendChild(card);
+  }
+}
+function addReward() {
+  const rewards = state.editorRewards || (state.editorRewards = {});
+  let maxIdx = -1;
+  for (const r of Object.values(rewards)) maxIdx = Math.max(maxIdx, getNum(r, 'index:3', 0));
+  rewards[nextMapKey(rewards)] = {
+    'ignoreDisabled:1': 0, 'index:3': maxIdx + 1, 'rewardID:8': 'bq_standard:item',
+    'rewards:9': { '0:10': { 'Count:3': 1, 'Damage:2': 0, 'OreDict:8': '', 'id:8': 'minecraft:stone' } }
+  };
+  renderRewardEditor();
+  state.dirty = true;
+}
+function jumpToQuest(qid) {
+  let lineId = null;
+  for (const [lid, em] of state.entries) {
+    if (em.has(qid)) { lineId = lid; break; }
+  }
+  if (!lineId) { toast('Quest is not placed in a line'); return; }
+  const changed = lineId !== state.selectedLine;
+  state.selectedLine = lineId;
+  if (changed) { fitView(); renderLineList(); }
+  setSelection([qid], qid);
+}
+function renderPrereqEditor() {
+  const list = $('prereqList');
+  if (!list) return;
+  list.innerHTML = '';
+  const q = state.selectedQuest ? state.quests.get(state.selectedQuest) : null;
+  if (!q) return;
+  const pre = state.editorPreReqs || {};
+  const existing = new Set();
+  const refs = Object.entries(pre).filter(([k, v]) => v && typeof v === 'object');
+  if (!refs.length) list.appendChild(el('div', 'hint', 'No prerequisites.'));
+  for (const [key, ref] of refs) {
+    const qid = idKey(ref);
+    existing.add(qid);
+    const tq = state.quests.get(qid);
+    const row = el('div', 'prereq-row');
+    const name = el('span', 'prereq-name', tq ? questProp(tq, 'name:8', qid) : qid);
+    name.title = 'Jump to quest';
+    name.onclick = () => jumpToQuest(qid);
+    row.appendChild(name);
+    const rm = el('button', 'tiny-btn', 'Remove');
+    rm.type = 'button';
+    rm.onclick = () => { delete pre[key]; state.dirty = true; renderPrereqEditor(); };
+    row.appendChild(rm);
+    list.appendChild(row);
+  }
+  existing.add(state.selectedQuest);
+  const sel = $('prereqSelect');
+  if (sel) {
+    const seen = new Set();
+    const options = [];
+    for (const [lid, em] of state.entries) {
+      const lname = state.lines.get(lid) ? questProp(state.lines.get(lid), 'name:8', '') : '';
+      for (const qid of em.keys()) {
+        if (existing.has(qid) || seen.has(qid)) continue;
+        const tq = state.quests.get(qid);
+        if (!tq) continue;
+        seen.add(qid);
+        options.push({ id: qid, label: questProp(tq, 'name:8', qid) + (lname ? ` — ${lname}` : '') });
+      }
+    }
+    options.sort((a, b) => a.label.localeCompare(b.label));
+    sel.innerHTML = '';
+    if (!options.length) {
+      const o = document.createElement('option');
+      o.value = ''; o.textContent = 'No eligible quests';
+      sel.appendChild(o);
+    } else {
+      for (const opt of options) {
+        const o = document.createElement('option');
+        o.value = opt.id; o.textContent = opt.label;
+        sel.appendChild(o);
+      }
+    }
+  }
+}
+function addPrereqFromSelect() {
+  const sel = $('prereqSelect');
+  if (!sel || !sel.value) return;
+  const tq = state.quests.get(sel.value);
+  if (!tq) return;
+  const pre = state.editorPreReqs || (state.editorPreReqs = {});
+  for (const ref of Object.values(pre)) {
+    if (ref && typeof ref === 'object' && idKey(ref) === sel.value) return;
+  }
+  pre[nextMapKey(pre)] = { 'questIDHigh:4': tq['questIDHigh:4'], 'questIDLow:4': tq['questIDLow:4'] };
+  state.dirty = true;
+  renderPrereqEditor();
+}
+function renderPickerGrid(filterText) {
+  const grid = $('pickerGrid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  const f = (filterText || '').toLowerCase();
+  const list = state.pickerEntries.filter(e => !f || e.key.toLowerCase().includes(f));
+  for (const e of list.slice(0, 600)) {
+    const item = el('div', 'picker-item');
+    item.title = e.key;
+    const ic = el('div', 'picker-icon');
+    const cell = state.itemIndex.cell || 64;
+    const scale = 32 / cell;
+    ic.style.backgroundImage = "url('/assets/items/atlas.webp')";
+    ic.style.backgroundSize = `${(state.itemIndex.width || 1024) * scale}px ${(state.itemIndex.height || 896) * scale}px`;
+    ic.style.backgroundPosition = `-${e.x * scale}px -${e.y * scale}px`;
+    item.appendChild(ic);
+    const shortId = e.id.includes(':') ? e.id.split(':').slice(1).join(':') : e.id;
+    item.appendChild(el('span', 'picker-label', shortId + (e.damage ? `#${e.damage}` : '')));
+    item.onclick = () => {
+      if (state.pickerCallback) state.pickerCallback({ 'Count:3': 1, 'Damage:2': e.damage, 'OreDict:8': '', 'id:8': e.id });
+      closeIconPicker();
+    };
+    grid.appendChild(item);
+  }
+  if (!list.length) grid.appendChild(el('div', 'hint', 'No matching icons.'));
+}
+function openIconPicker(cb) {
+  state.pickerCallback = cb;
+  const icons = (state.itemIndex && state.itemIndex.icons) || {};
+  state.pickerEntries = Object.entries(icons)
+    .filter(([key, pos]) => key !== '_placeholder' && Array.isArray(pos))
+    .map(([key, pos]) => {
+      const idx = key.lastIndexOf('#');
+      const id = idx >= 0 ? key.slice(0, idx) : key;
+      const damage = idx >= 0 ? (Number(key.slice(idx + 1)) || 0) : 0;
+      return { key, id, damage, x: pos[0], y: pos[1] };
+    })
+    .sort((a, b) => a.id.localeCompare(b.id) || a.damage - b.damage);
+  $('pickerSearch').value = '';
+  renderPickerGrid('');
+  $('iconPicker').classList.remove('hidden');
+  setTimeout(() => $('pickerSearch').focus(), 0);
+}
+function closeIconPicker() {
+  $('iconPicker').classList.add('hidden');
+  state.pickerCallback = null;
+}
+function lineProp(lid, key, dflt) {
+  const meta = state.lines.get(lid);
+  const p = meta && meta['properties:10'] && meta['properties:10']['betterquesting:10'];
+  return p && p[key] !== undefined ? p[key] : dflt;
+}
+function openLineModal() {
+  const lid = state.selectedLine;
+  if (!lid) return;
+  const meta = state.lines.get(lid) || {};
+  const props = (meta['properties:10'] && meta['properties:10']['betterquesting:10']) || {};
+  $('lName').value = props['name:8'] || '';
+  $('lDesc').value = props['desc:8'] || '';
+  const ic = props['icon:10'];
+  state.lineIconObj = ic && typeof ic === 'object' ? cloneJson(ic) : null;
+  $('lIcon').value = ic && typeof ic === 'object' ? (ic['id:8'] || '') : '';
+  $('lBg').value = props['bg_image:8'] || '';
+  $('lBgSize').value = props['bg_size:3'] || 256;
+  $('lFolder').checked = !!getNum(props, 'isFolder:1', 0);
+  $('lineModal').classList.remove('hidden');
+}
+function closeLineModal() { $('lineModal').classList.add('hidden'); }
+function saveLineModal() {
+  const lid = state.selectedLine;
+  if (!lid) return;
+  const meta = state.lines.get(lid);
+  if (!meta) return;
+  pushHistory();
+  if (!meta['properties:10']) meta['properties:10'] = {};
+  if (!meta['properties:10']['betterquesting:10']) meta['properties:10']['betterquesting:10'] = {};
+  const props = meta['properties:10']['betterquesting:10'];
+  props['name:8'] = $('lName').value;
+  props['desc:8'] = $('lDesc').value;
+  const iconId = $('lIcon').value.trim();
+  let icon = state.lineIconObj && state.lineIconObj['id:8'] === iconId
+    ? cloneJson(state.lineIconObj)
+    : { 'Count:3': 1, 'Damage:2': 0, 'OreDict:8': '', 'id:8': iconId || 'betterquesting:placeholder' };
+  props['icon:10'] = icon;
+  props['bg_image:8'] = $('lBg').value.trim();
+  const bgSize = Number($('lBgSize').value);
+  props['bg_size:3'] = Number.isFinite(bgSize) && bgSize > 0 ? bgSize : 256;
+  props['isFolder:1'] = $('lFolder').checked ? 1 : 0;
+  state.dirty = true;
+  closeLineModal();
+  renderLineList();
+  renderPrereqEditor();
+  draw();
+  toast('Quest line updated');
+}
+function setEditorTab(name) {
+  state.activeTab = name;
+  document.querySelectorAll('#editorTabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('hidden', p.dataset.panel !== name));
+}
+function syncEditorPosition() {
+  if (!state.selectedQuest) return;
+  const e = (state.entries.get(state.selectedLine) || new Map()).get(state.selectedQuest);
+  if (!e) return;
+  if ($('fX')) $('fX').value = getNum(e, 'x:3');
+  if ($('fY')) $('fY').value = getNum(e, 'y:3');
+  if ($('fW')) $('fW').value = getNum(e, 'sizeX:3', 24);
+  if ($('fH')) $('fH').value = getNum(e, 'sizeY:3', 24);
+}
+function nudgeSelected(dx, dy) {
+  const ids = [...state.multiSelect];
+  if (!ids.length) return;
+  pushHistory();
+  const em = state.entries.get(state.selectedLine) || new Map();
+  for (const id of ids) {
+    const e = em.get(id);
+    if (!e) continue;
+    e['x:3'] = getNum(e, 'x:3') + dx;
+    e['y:3'] = getNum(e, 'y:3') + dy;
+  }
+  state.dirty = true;
+  syncEditorPosition();
+  scheduleDraw();
 }
 function textInput(val, onInput, placeholder = '') {
   const i = document.createElement('input');
@@ -846,7 +1550,65 @@ function setupEditor() {
   const nameEl = $('fName'), descEl = $('fDesc');
   if (nameEl) nameEl.addEventListener('focus', () => { state.lastTextField = nameEl; });
   if (descEl) descEl.addEventListener('focus', () => { state.lastTextField = descEl; });
+  if ($('fIcon')) $('fIcon').addEventListener('input', () => { state.questIconObj = null; });
+  if ($('fIconPick')) $('fIconPick').onclick = () => openIconPicker(icon => {
+    state.questIconObj = cloneJson(icon);
+    $('fIcon').value = icon['id:8'];
+  });
   if ($('addTaskBtn')) $('addTaskBtn').onclick = addTask;
+  if ($('addRewardBtn')) $('addRewardBtn').onclick = addReward;
+  if ($('addPrereqBtn')) $('addPrereqBtn').onclick = addPrereqFromSelect;
+  document.querySelectorAll('#editorTabs button').forEach(b => {
+    b.onclick = () => setEditorTab(b.dataset.tab);
+  });
+  // Icon picker modal
+  if ($('pickerSearch')) $('pickerSearch').addEventListener('input', () => renderPickerGrid($('pickerSearch').value));
+  if ($('pickerCancel')) $('pickerCancel').onclick = closeIconPicker;
+  if ($('pickerCancelX')) $('pickerCancelX').onclick = closeIconPicker;
+  // Line modal
+  if ($('lineBtn')) $('lineBtn').onclick = openLineModal;
+  if ($('lineCancel')) $('lineCancel').onclick = closeLineModal;
+  if ($('lineCancelX')) $('lineCancelX').onclick = closeLineModal;
+  if ($('lineSave')) $('lineSave').onclick = saveLineModal;
+  if ($('lIcon')) $('lIcon').addEventListener('input', () => { state.lineIconObj = null; });
+  if ($('lIconPick')) $('lIconPick').onclick = () => openIconPicker(icon => {
+    state.lineIconObj = cloneJson(icon);
+    $('lIcon').value = icon['id:8'];
+  });
+  // Designer toolbar
+  document.querySelectorAll('.tool-btn').forEach(b => {
+    b.onclick = () => setTool(b.dataset.tool);
+  });
+  if ($('snapSelect')) {
+    $('snapSelect').value = String(state.snap);
+    $('snapSelect').onchange = () => { state.snap = Math.max(1, Number($('snapSelect').value) || 1); scheduleDraw(); };
+  }
+  if ($('gridBtn')) {
+    $('gridBtn').classList.toggle('active', state.showGrid);
+    $('gridBtn').onclick = () => {
+      state.showGrid = !state.showGrid;
+      $('gridBtn').classList.toggle('active', state.showGrid);
+      scheduleDraw();
+    };
+  }
+  if ($('zoomInBtn')) $('zoomInBtn').onclick = () => zoomCanvas(1.2);
+  if ($('zoomOutBtn')) $('zoomOutBtn').onclick = () => zoomCanvas(1 / 1.2);
+  if ($('fitToolBtn')) $('fitToolBtn').onclick = () => { fitView(); scheduleDraw(); };
+  if ($('undoBtn')) $('undoBtn').onclick = undo;
+  if ($('redoBtn')) $('redoBtn').onclick = redo;
+  updateHistoryButtons();
+  updateToolHint();
+}
+function updateToolHint() {
+  const hints = {
+    select: 'Drag quests to move · drag empty space to pan · Shift-click multi-select',
+    new: 'Click canvas to place a new quest',
+    scale: 'Drag a quest to resize · Shift constrains aspect ratio',
+    link: 'Click source quest, then target quest to toggle prerequisite',
+    copy: 'Click a quest (or selection) to duplicate it',
+    delete: 'Click a quest (or selection) to delete it'
+  };
+  if ($('toolHint')) $('toolHint').textContent = hints[state.tool] || '';
 }
 function selectQuest(qid) {
   state.selectedQuest = qid;
@@ -858,36 +1620,66 @@ function selectQuest(qid) {
   $('fName').value = questProp(q, 'name:8', '');
   $('fDesc').value = questProp(q, 'desc:8', '');
   const ic = questProp(q, 'icon:10') || {};
-  $('fIcon').value = ic['id:8'] || '';
+  state.questIconObj = ic && typeof ic === 'object' ? cloneJson(ic) : null;
+  $('fIcon').value = ic && typeof ic === 'object' ? (ic['id:8'] || '') : '';
   $('fX').value = getNum(e, 'x:3');
   $('fY').value = getNum(e, 'y:3');
   $('fW').value = getNum(e, 'sizeX:3', 24);
   $('fH').value = getNum(e, 'sizeY:3', 24);
   $('fVis').value = questProp(q, 'visibility:8', 'NORMAL');
-  $('fRaw').value = JSON.stringify(q, null, 2);
+  if ($('fLogic')) $('fLogic').value = questProp(q, 'questLogic:8', 'AND') === 'OR' ? 'OR' : 'AND';
+  if ($('fTaskLogic')) $('fTaskLogic').value = questProp(q, 'taskLogic:8', 'AND') === 'OR' ? 'OR' : 'AND';
+  if ($('fRepeat')) $('fRepeat').value = Number(questProp(q, 'repeatTime:3', -1));
+  if ($('fMain')) $('fMain').checked = !!questProp(q, 'isMain:1', 0);
+  if ($('fAutoClaim')) $('fAutoClaim').checked = !!questProp(q, 'autoClaim:1', 0);
+  if ($('fSilent')) $('fSilent').checked = !!questProp(q, 'isSilent:1', 0);
+  $('fRaw').value = stringifyLossless(q, 2);
   state.rawSnapshot = $('fRaw').value;
   state.editorTasks = cloneJson(q['tasks:9'] || {});
+  state.editorRewards = cloneJson(q['rewards:9'] || {});
+  state.editorPreReqs = cloneJson(q['preRequisites:9'] || {});
   renderTaskEditor();
-  draw();
+  renderRewardEditor();
+  renderPrereqEditor();
+  scheduleDraw();
 }
 function applyEntity() {
   const qid = state.selectedQuest;
   if (!qid) return;
   const rawNow = $('fRaw').value;
   let q;
-  try { q = JSON.parse(rawNow); } catch (e) { toast('Invalid quest JSON'); return; }
+  try { q = parseLosslessJson(rawNow); } catch (e) { toast('Invalid quest JSON'); return; }
+  pushHistory();
   if (rawNow === state.rawSnapshot) {
     q['tasks:9'] = normalizedTasks(state.editorTasks || {});
-  } else if (!q['tasks:9'] || typeof q['tasks:9'] !== 'object') {
-    q['tasks:9'] = {};
+    q['rewards:9'] = normalizedRewards(state.editorRewards || {});
+    q['preRequisites:9'] = cloneJson(state.editorPreReqs || {});
+  } else {
+    if (!q['tasks:9'] || typeof q['tasks:9'] !== 'object') q['tasks:9'] = {};
+    if (!q['rewards:9'] || typeof q['rewards:9'] !== 'object') q['rewards:9'] = {};
+    if (!q['preRequisites:9'] || typeof q['preRequisites:9'] !== 'object') q['preRequisites:9'] = {};
   }
   setQuestProp(q, 'name:8', $('fName').value);
   setQuestProp(q, 'desc:8', $('fDesc').value);
   setQuestProp(q, 'visibility:8', $('fVis').value);
+  if ($('fLogic')) setQuestProp(q, 'questLogic:8', $('fLogic').value);
+  if ($('fTaskLogic')) setQuestProp(q, 'taskLogic:8', $('fTaskLogic').value);
+  if ($('fRepeat')) {
+    const rep = Number($('fRepeat').value);
+    setQuestProp(q, 'repeatTime:3', Number.isFinite(rep) ? rep : -1);
+  }
+  if ($('fMain')) setQuestProp(q, 'isMain:1', $('fMain').checked ? 1 : 0);
+  if ($('fAutoClaim')) setQuestProp(q, 'autoClaim:1', $('fAutoClaim').checked ? 1 : 0);
+  if ($('fSilent')) setQuestProp(q, 'isSilent:1', $('fSilent').checked ? 1 : 0);
   const iconIdVal = $('fIcon').value.trim();
-  let icon = questProp(q, 'icon:10');
-  if (!icon || typeof icon !== 'object') icon = { 'Count:3': 1, 'Damage:2': 0, 'OreDict:8': '', 'id:8': iconIdVal };
-  icon['id:8'] = iconIdVal;
+  let icon;
+  if (state.questIconObj && state.questIconObj['id:8'] === iconIdVal) {
+    icon = cloneJson(state.questIconObj);
+  } else {
+    icon = questProp(q, 'icon:10');
+    if (!icon || typeof icon !== 'object') icon = { 'Count:3': 1, 'Damage:2': 0, 'OreDict:8': '', 'id:8': iconIdVal };
+    icon['id:8'] = iconIdVal;
+  }
   setQuestProp(q, 'icon:10', icon);
   state.quests.set(qid, q);
   const e = (state.entries.get(state.selectedLine) || new Map()).get(qid) || {};
@@ -897,17 +1689,23 @@ function applyEntity() {
   e['sizeY:3'] = Math.max(12, Number($('fH').value) || 24);
   state.entries.get(state.selectedLine).set(qid, e);
   state.dirty = true;
-  const cleanRaw = JSON.stringify(q, null, 2);
+  const cleanRaw = stringifyLossless(q, 2);
   $('fRaw').value = cleanRaw;
   state.rawSnapshot = cleanRaw;
   state.editorTasks = cloneJson(q['tasks:9'] || {});
+  state.editorRewards = cloneJson(q['rewards:9'] || {});
+  state.editorPreReqs = cloneJson(q['preRequisites:9'] || {});
+  $('editorTitle').textContent = questProp(q, 'name:8', 'Quest');
   renderTaskEditor();
-  draw();
+  renderRewardEditor();
+  renderPrereqEditor();
+  renderLineList();
+  scheduleDraw();
 }
 async function api(path, opts = {}) {
   const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json', 'X-IQ-CSRF': '1' } }, opts));
   let data = null;
-  try { data = await res.json(); } catch (e) {}
+  try { data = parseLosslessJson(await res.text()); } catch (e) {}
   if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
   return data;
 }
@@ -918,6 +1716,14 @@ async function loadWorking() {
   if (!state.selectedLine || !state.lines.has(state.selectedLine)) {
     state.selectedLine = state.lineOrder.find(l => !isFolder(l)) || state.lineOrder[0];
   }
+  state.undoStack = [];
+  state.redoStack = [];
+  state.multiSelect = new Set();
+  state.selectedQuest = null;
+  state.linkSource = null;
+  state.drag = null;
+  $('editor').classList.add('hidden');
+  updateHistoryButtons();
   $('meta').textContent = `working v${state.version} · ${state.quests.size} quests · ${[...state.lines.keys()].filter(l => !isFolder(l)).length} lines`;
   renderLineList();
   fitView();
@@ -930,7 +1736,7 @@ async function saveWorking(publish) {
   try {
     const data = await api('/api/v1/quests/edit', {
       method: 'POST',
-      body: JSON.stringify({ base_version: state.version, message: publish ? 'dashboard publish' : 'dashboard edit', doc, publish: publish, channel: 'stable' })
+      body: stringifyLossless({ base_version: state.version, message: publish ? 'dashboard publish' : 'dashboard edit', doc, publish: publish, channel: 'stable' })
     });
     state.version = data.version;
     state.dirty = false;
@@ -1022,22 +1828,91 @@ canvas.addEventListener('pointerdown', (ev) => {
   const rect = canvas.getBoundingClientRect();
   const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
   state.pointer.set(ev.pointerId, { x: mx, y: my });
+  state.hoverScreen = { x: mx, y: my };
   if (state.pointer.size === 2) {
     const pts = [...state.pointer.values()];
     state.pinch = { dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y), zoom: state.view.zoom };
-    state.dragging = false;
+    state.drag = null;
     return;
   }
+  const world = screenToWorld(mx, my);
   const hit = hitQuest(mx, my);
-  if (hit && ev.button === 0) {
+  const isPan = ev.button === 1 || ev.button === 2 || (ev.button === 0 && !hit && state.tool === 'select');
+  if (isPan) {
+    state.drag = { type: 'pan', startX: mx, startY: my, vx: state.view.x, vy: state.view.y, moved: false, button: ev.button };
+    return;
+  }
+  if (ev.button !== 0) return;
+  if (state.tool === 'new') {
+    createQuestAt(world.x, world.y);
+    return;
+  }
+  if (state.tool === 'link') {
+    if (hit) handleLinkClick(hit);
+    return;
+  }
+  if (state.tool === 'delete') {
+    if (hit) {
+      const ids = state.multiSelect.has(hit) ? [...state.multiSelect] : [hit];
+      deleteQuests(ids);
+    }
+    return;
+  }
+  if (state.tool === 'copy') {
+    if (hit) {
+      const ids = state.multiSelect.has(hit) ? [...state.multiSelect] : [hit];
+      duplicateQuests(ids);
+    }
+    return;
+  }
+  if (!hit) return;
+  const multi = ev.shiftKey || ev.ctrlKey || ev.metaKey;
+  if (state.tool === 'scale') {
+    if (!state.multiSelect.has(hit)) setSelection([hit], hit);
+    else { state.selectedQuest = hit; selectQuest(hit); }
+    const e = (state.entries.get(state.selectedLine) || new Map()).get(hit);
+    if (!e) return;
+    state.drag = {
+      type: 'resize', id: hit, startWorld: world,
+      startW: getNum(e, 'sizeX:3', 24), startH: getNum(e, 'sizeY:3', 24),
+      snapshot: snapshotData(), moved: false
+    };
+    scheduleDraw();
+    return;
+  }
+  if (multi) {
+    if (state.multiSelect.has(hit)) {
+      state.multiSelect.delete(hit);
+      if (state.selectedQuest === hit) {
+        const next = [...state.multiSelect].pop() || null;
+        if (next) selectQuest(next);
+        else { state.selectedQuest = null; $('editor').classList.add('hidden'); }
+      }
+    } else {
+      state.multiSelect.add(hit);
+      state.selectedQuest = hit;
+      selectQuest(hit);
+    }
+    scheduleDraw();
+    return;
+  }
+  if (!state.multiSelect.has(hit)) setSelection([hit], hit);
+  else {
+    state.selectedQuest = hit;
     selectQuest(hit);
   }
-  state.dragging = true;
-  state.dragStart = { x: mx, y: my, vx: state.view.x, vy: state.view.y, moved: false };
+  const offsets = new Map();
+  const em = state.entries.get(state.selectedLine) || new Map();
+  for (const id of state.multiSelect) {
+    const e = em.get(id);
+    if (e) offsets.set(id, { x: getNum(e, 'x:3'), y: getNum(e, 'y:3') });
+  }
+  state.drag = { type: 'move', anchor: hit, anchorWorld: world, offsets, snapshot: snapshotData(), moved: false };
 });
 canvas.addEventListener('pointermove', (ev) => {
   const rect = canvas.getBoundingClientRect();
   const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+  state.hoverScreen = { x: mx, y: my };
   if (state.pointer.has(ev.pointerId)) state.pointer.set(ev.pointerId, { x: mx, y: my });
   if (state.pointer.size === 2 && state.pinch) {
     const pts = [...state.pointer.values()];
@@ -1051,24 +1926,124 @@ canvas.addEventListener('pointermove', (ev) => {
     scheduleDraw();
     return;
   }
-  if (state.dragging && state.dragStart) {
-    const dx = mx - state.dragStart.x, dy = my - state.dragStart.y;
-    if (Math.abs(dx) + Math.abs(dy) > 3) state.dragStart.moved = true;
-    state.view.x = state.dragStart.vx + dx;
-    state.view.y = state.dragStart.vy + dy;
-    scheduleDraw();
-    return;
+  const drag = state.drag;
+  if (drag) {
+    if (drag.type === 'pan') {
+      const dx = mx - drag.startX, dy = my - drag.startY;
+      if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+      if (drag.moved) {
+        state.view.x = drag.vx + dx;
+        state.view.y = drag.vy + dy;
+        scheduleDraw();
+      }
+      return;
+    }
+    if (drag.type === 'move') {
+      const world = screenToWorld(mx, my);
+      const em = state.entries.get(state.selectedLine) || new Map();
+      const dx = world.x - drag.anchorWorld.x, dy = world.y - drag.anchorWorld.y;
+      if (Math.abs(dx) + Math.abs(dy) < 0.001) return;
+      drag.moved = true;
+      const anchorOff = drag.offsets.get(drag.anchor);
+      if (!anchorOff) return;
+      const nx = snapValue(anchorOff.x + dx), ny = snapValue(anchorOff.y + dy);
+      const ddx = nx - anchorOff.x, ddy = ny - anchorOff.y;
+      for (const [id, off] of drag.offsets) {
+        const e = em.get(id);
+        if (!e) continue;
+        e['x:3'] = off.x + ddx;
+        e['y:3'] = off.y + ddy;
+      }
+      state.dirty = true;
+      syncEditorPosition();
+      scheduleDraw();
+      return;
+    }
+    if (drag.type === 'resize') {
+      const world = screenToWorld(mx, my);
+      const e = (state.entries.get(state.selectedLine) || new Map()).get(drag.id);
+      if (!e) return;
+      const dx = world.x - drag.startWorld.x, dy = world.y - drag.startWorld.y;
+      if (Math.abs(dx) + Math.abs(dy) < 0.001) return;
+      drag.moved = true;
+      let nw = Math.max(12, snapValue(drag.startW + dx));
+      let nh = Math.max(12, snapValue(drag.startH + dy));
+      if (ev.shiftKey && drag.startW > 0 && drag.startH > 0) {
+        const ratio = drag.startW / drag.startH;
+        if (nw / nh > ratio) nh = Math.max(12, Math.round(nw / ratio));
+        else nw = Math.max(12, Math.round(nh * ratio));
+      }
+      e['sizeX:3'] = nw;
+      e['sizeY:3'] = nh;
+      state.dirty = true;
+      syncEditorPosition();
+      scheduleDraw();
+      return;
+    }
   }
   const hit = hitQuest(mx, my);
-  if (hit !== state.hoverQuest) { state.hoverQuest = hit; scheduleDraw(); }
+  if (hit !== state.hoverQuest || (state.tool === 'link' && state.linkSource)) {
+    state.hoverQuest = hit;
+    scheduleDraw();
+  }
 });
 function endPointer(ev) {
+  const rect = canvas.getBoundingClientRect();
+  state.hoverScreen = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+  const drag = state.drag;
+  if (drag) {
+    if (drag.type === 'pan') {
+      if (!drag.moved && drag.button === 0 && state.tool === 'select') setSelection([], null);
+    } else if (drag.moved && (drag.type === 'move' || drag.type === 'resize')) {
+      recordHistory(drag.snapshot);
+      state.dirty = true;
+      syncEditorPosition();
+    }
+    state.drag = null;
+  }
   state.pointer.delete(ev.pointerId);
   if (state.pointer.size < 2) state.pinch = null;
-  if (state.pointer.size === 0) { state.dragging = false; state.dragStart = null; }
+  scheduleDraw();
 }
 canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
-window.addEventListener('resize', () => { draw(); });
+window.addEventListener('resize', () => { scheduleDraw(); });
+window.addEventListener('keydown', (ev) => {
+  const tag = (ev.target && ev.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  const mod = ev.ctrlKey || ev.metaKey;
+  const k = ev.key.toLowerCase();
+  if (mod && k === 'z') { ev.preventDefault(); if (ev.shiftKey) redo(); else undo(); return; }
+  if (mod && k === 'y') { ev.preventDefault(); redo(); return; }
+  if (mod || ev.altKey) return;
+  if (k === 'v') setTool('select');
+  else if (k === 'n') setTool('new');
+  else if (k === 's') setTool('scale');
+  else if (k === 'l') setTool('link');
+  else if (k === 'c') setTool('copy');
+  else if (k === 'x') setTool('delete');
+  else if (k === 'f') { fitView(); scheduleDraw(); }
+  else if (k === 'g') {
+    state.showGrid = !state.showGrid;
+    if ($('gridBtn')) $('gridBtn').classList.toggle('active', state.showGrid);
+    scheduleDraw();
+  } else if (k === 'delete' || k === 'backspace') {
+    if (state.multiSelect.size) deleteQuests([...state.multiSelect]);
+  } else if (k === 'escape') {
+    if (state.linkSource) { state.linkSource = null; scheduleDraw(); }
+    else if (state.drag) { state.drag = null; scheduleDraw(); }
+    else setSelection([], null);
+  } else if (k === '+' || k === '=') { zoomCanvas(1.2); }
+  else if (k === '-') { zoomCanvas(1 / 1.2); }
+  else if (k.startsWith('arrow')) {
+    if (state.multiSelect.size) {
+      ev.preventDefault();
+      const step = ev.shiftKey ? 1 : Math.max(1, state.snap);
+      const dx = k === 'arrowleft' ? -step : k === 'arrowright' ? step : 0;
+      const dy = k === 'arrowup' ? -step : k === 'arrowdown' ? step : 0;
+      nudgeSelected(dx, dy);
+    }
+  }
+});
 setupEditor();
 init();

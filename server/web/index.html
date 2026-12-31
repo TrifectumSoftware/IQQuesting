@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>IQQuesting Dashboard</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/assets/bq/placeholder.png">
 </head>
 <body>
 <div id="login" class="overlay hidden">
@@ -30,6 +31,38 @@
       <button id="logoutBtn">Logout</button>
     </div>
   </header>
+  <div id="designerBar">
+    <div class="tool-group" id="toolButtons">
+      <button class="tool-btn active" data-tool="select" title="Select / move quests (V)">Select</button>
+      <button class="tool-btn" data-tool="new" title="Click canvas to add a quest (N)">+ Quest</button>
+      <button class="tool-btn" data-tool="scale" title="Resize quest frames (S)">Resize</button>
+      <button class="tool-btn" data-tool="link" title="Click source then target to toggle prerequisite (L)">Link</button>
+      <button class="tool-btn" data-tool="copy" title="Duplicate selected quests (C)">Copy</button>
+      <button class="tool-btn" data-tool="delete" title="Delete clicked quest or selection (X)">Delete</button>
+    </div>
+    <div class="tool-group">
+      <label class="bar-label" for="snapSelect">Snap</label>
+      <select id="snapSelect" title="Grid snap size">
+        <option value="1">1</option><option value="2">2</option><option value="4" selected>4</option>
+        <option value="6">6</option><option value="8">8</option><option value="12">12</option>
+        <option value="16">16</option><option value="24">24</option>
+      </select>
+      <button id="gridBtn" title="Toggle grid (G)">Grid</button>
+    </div>
+    <div class="tool-group">
+      <button id="zoomOutBtn" title="Zoom out">−</button>
+      <button id="zoomInBtn" title="Zoom in">+</button>
+      <button id="fitToolBtn" title="Fit quest line to view (F)">Fit</button>
+    </div>
+    <div class="tool-group">
+      <button id="undoBtn" title="Undo (Ctrl+Z)">Undo</button>
+      <button id="redoBtn" title="Redo (Ctrl+Y)">Redo</button>
+    </div>
+    <div class="tool-group">
+      <button id="lineBtn" title="Edit selected quest line">Line…</button>
+      <span id="toolHint" class="hint bar-hint"></span>
+    </div>
+  </div>
   <main>
     <aside id="linesPanel">
       <div class="panel-title">Quest Lines</div>
@@ -44,35 +77,111 @@
         <strong id="editorTitle">Quest</strong>
         <button id="closeEditor">×</button>
       </div>
-      <div class="field"><label>Name</label><input id="fName"></div>
-      <div class="field"><label>Description</label><textarea id="fDesc" rows="5"></textarea></div>
-      <div class="field"><label>Text colors</label><div id="colorPalette" class="palette"></div><div class="hint">Click a color to insert it at the cursor in Name or Description.</div></div>
-      <div class="field"><label>Icon ID</label><input id="fIcon"></div>
-      <div class="row">
-        <div class="field"><label>X</label><input id="fX" type="number"></div>
-        <div class="field"><label>Y</label><input id="fY" type="number"></div>
+      <div class="editor-tabs" id="editorTabs">
+        <button type="button" data-tab="general" class="active">General</button>
+        <button type="button" data-tab="tasks">Tasks</button>
+        <button type="button" data-tab="rewards">Rewards</button>
+        <button type="button" data-tab="requires">Requires</button>
+        <button type="button" data-tab="advanced">JSON</button>
       </div>
-      <div class="row">
-        <div class="field"><label>Width</label><input id="fW" type="number"></div>
-        <div class="field"><label>Height</label><input id="fH" type="number"></div>
+      <div class="editor-body">
+        <div class="tab-panel" data-panel="general">
+          <div class="field"><label>Name</label><input id="fName"></div>
+          <div class="field"><label>Description</label><textarea id="fDesc" rows="5"></textarea></div>
+          <div class="field"><label>Text colors</label><div id="colorPalette" class="palette"></div><div class="hint">Click a color to insert it at the cursor in Name or Description.</div></div>
+          <div class="field"><label>Icon ID</label><div class="input-row"><input id="fIcon"><button id="fIconPick" class="mini-btn" type="button">Pick…</button></div></div>
+          <div class="row">
+            <div class="field"><label>X</label><input id="fX" type="number"></div>
+            <div class="field"><label>Y</label><input id="fY" type="number"></div>
+          </div>
+          <div class="row">
+            <div class="field"><label>Width</label><input id="fW" type="number"></div>
+            <div class="field"><label>Height</label><input id="fH" type="number"></div>
+          </div>
+          <div class="row">
+            <div class="field"><label>Visibility</label>
+              <select id="fVis"><option>NORMAL</option><option>HIDDEN</option><option>SECRET</option><option>UNLOCKED</option><option>COMPLETED</option></select>
+            </div>
+            <div class="field"><label>Quest logic</label>
+              <select id="fLogic"><option>AND</option><option>OR</option></select>
+            </div>
+          </div>
+          <div class="row">
+            <div class="field"><label>Task logic</label>
+              <select id="fTaskLogic"><option>AND</option><option>OR</option></select>
+            </div>
+            <div class="field"><label>Repeat time</label><input id="fRepeat" type="number" title="-1 = no repeat"></div>
+          </div>
+          <div class="task-flags">
+            <label class="chk"><input id="fMain" type="checkbox">main quest</label>
+            <label class="chk"><input id="fAutoClaim" type="checkbox">auto claim</label>
+            <label class="chk"><input id="fSilent" type="checkbox">silent</label>
+          </div>
+        </div>
+        <div class="tab-panel hidden" data-panel="tasks">
+          <div id="taskList"></div>
+          <div class="add-task">
+            <select id="newTaskType">
+              <option value="bq_standard:retrieval">Retrieval</option>
+              <option value="bq_standard:optional_retrieval">Optional retrieval</option>
+              <option value="bq_standard:checkbox">Checkbox</option>
+            </select>
+            <button id="addTaskBtn" type="button">+ Add task</button>
+          </div>
+          <div class="hint">Task edits apply to the quest when you press Apply changes or Save.</div>
+        </div>
+        <div class="tab-panel hidden" data-panel="rewards">
+          <div id="rewardList"></div>
+          <div class="add-task">
+            <button id="addRewardBtn" type="button">+ Add item reward</button>
+          </div>
+          <div class="hint">Item rewards use the standard BQ item reward format. One reward can contain multiple items.</div>
+        </div>
+        <div class="tab-panel hidden" data-panel="requires">
+          <div class="field"><label>Add prerequisite</label>
+            <div class="input-row">
+              <select id="prereqSelect"></select>
+              <button id="addPrereqBtn" class="mini-btn" type="button">Add</button>
+            </div>
+          </div>
+          <div id="prereqList"></div>
+          <div class="hint">Prerequisites are shown as incoming quest links. You can also use the Link tool (L) on the canvas: click source, then target.</div>
+        </div>
+        <div class="tab-panel hidden" data-panel="advanced">
+          <div class="field"><label>Quest JSON</label><textarea id="fRaw" rows="24" spellcheck="false"></textarea></div>
+          <div class="hint">Direct edits here override the form fields on Apply, except the identity fields.</div>
+        </div>
       </div>
-      <div class="field"><label>Visibility</label>
-        <select id="fVis"><option>NORMAL</option><option>HIDDEN</option><option>SECRET</option><option>UNLOCKED</option><option>COMPLETED</option></select>
+      <div class="editor-footer">
+        <button id="applyEntity" type="button">Apply changes</button>
       </div>
-      <div class="section-head"><span>Tasks</span></div>
-      <div id="taskList"></div>
-      <div class="add-task">
-        <select id="newTaskType">
-          <option value="bq_standard:retrieval">Retrieval</option>
-          <option value="bq_standard:optional_retrieval">Optional retrieval</option>
-          <option value="bq_standard:checkbox">Checkbox</option>
-        </select>
-        <button id="addTaskBtn" type="button">+ Add task</button>
-      </div>
-      <div class="field"><label>Quest JSON</label><textarea id="fRaw" rows="10" spellcheck="false"></textarea></div>
-      <button id="applyEntity">Apply changes</button>
     </aside>
   </main>
+</div>
+<div id="lineModal" class="overlay hidden">
+  <div class="card modal-card">
+    <div class="editor-head"><strong>Quest line settings</strong><button id="lineCancelX" type="button">×</button></div>
+    <div class="field"><label>Line name</label><input id="lName"></div>
+    <div class="field"><label>Description</label><textarea id="lDesc" rows="3"></textarea></div>
+    <div class="field"><label>Icon ID</label><div class="input-row"><input id="lIcon"><button id="lIconPick" class="mini-btn" type="button">Pick…</button></div></div>
+    <div class="field"><label>Background image</label><input id="lBg" placeholder="betterquesting:textures/gui/default_title.png"></div>
+    <div class="row">
+      <div class="field"><label>Background size</label><input id="lBgSize" type="number" value="256"></div>
+      <div class="field"><label>Type</label><label class="chk"><input id="lFolder" type="checkbox">folder</label></div>
+    </div>
+    <div class="modal-actions">
+      <button id="lineCancel" type="button">Cancel</button>
+      <button id="lineSave" type="button">Save line</button>
+    </div>
+  </div>
+</div>
+<div id="iconPicker" class="overlay hidden">
+  <div class="card picker-card">
+    <div class="editor-head"><strong>Choose icon</strong><button id="pickerCancelX" type="button">×</button></div>
+    <input id="pickerSearch" placeholder="Search item ID…">
+    <div id="pickerGrid" class="picker-grid"></div>
+    <div class="modal-actions"><button id="pickerCancel" type="button">Cancel</button></div>
+  </div>
 </div>
 <div id="toast" class="toast hidden"></div>
 <script src="/app.js"></script>
