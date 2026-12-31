@@ -51,6 +51,7 @@ const state = {
   pickerEntries: [],
   pickerCallback: null,
   itemCatalog: null,
+  activeRich: null,
 };
 const BIG_OPEN = '\uE000BIG:', BIG_CLOSE = '\uE001';
 function parseLosslessJson(text) {
@@ -344,7 +345,11 @@ function parseTextCode(text, i) {
   if (c === 'q') return { len: 2, type: 'rainbow' };
   if (c === 'g') return { len: 2, type: 'noop' };
   if (c === 'z' || c === 'v') return { len: 2, type: 'noop' };
-  if (/[k-o]/.test(c)) return { len: 2, type: 'noop' };
+  if (c === 'l') return { len: 2, type: 'bold' };
+  if (c === 'o') return { len: 2, type: 'italic' };
+  if (c === 'n') return { len: 2, type: 'underline' };
+  if (c === 'm') return { len: 2, type: 'strike' };
+  if (c === 'k') return { len: 2, type: 'noop' };
   return null;
 }
 function mixHex(a, b, t) {
@@ -359,6 +364,7 @@ function drawMinecraftText(text, x, y, color = '#FFFFFF', shadow = false) {
   if (!text) return 0;
   let maxX = x;
   let col = color, rainbow = false, gradient = null, gradPos = 0;
+  let bold = false, italic = false, underline = false, strike = false;
   const lines = String(text).split('\n');
   for (let li = 0; li < lines.length; li++) {
     let cx = x;
@@ -368,9 +374,13 @@ function drawMinecraftText(text, x, y, color = '#FFFFFF', shadow = false) {
       const tc = parseTextCode(s, i);
       if (tc) {
         if (tc.type === 'color') { col = tc.color; rainbow = false; gradient = null; }
-        else if (tc.type === 'reset') { col = color; rainbow = false; gradient = null; }
+        else if (tc.type === 'reset') { col = color; rainbow = false; gradient = null; bold = italic = underline = strike = false; }
         else if (tc.type === 'rainbow') { rainbow = true; gradient = null; }
         else if (tc.type === 'gradient') { rainbow = false; gradient = tc; gradPos = 0; }
+        else if (tc.type === 'bold') bold = true;
+        else if (tc.type === 'italic') italic = true;
+        else if (tc.type === 'underline') underline = true;
+        else if (tc.type === 'strike') strike = true;
         i += tc.len;
         continue;
       }
@@ -380,8 +390,20 @@ function drawMinecraftText(text, x, y, color = '#FFFFFF', shadow = false) {
       else if (rainbow) { drawCol = RAINBOW[Math.floor((cx - x) / 4) % RAINBOW.length]; }
       const w = fontWidth(ch);
       if (ch !== ' ') {
-        if (shadow) drawGlyph(ch, cx + 1, y + 1, '#000000');
+        if (shadow) {
+          drawGlyph(ch, cx + 1, y + 1, '#000000');
+          if (bold) drawGlyph(ch, cx + 2, y + 1, '#000000');
+        }
         drawGlyph(ch, cx, y, drawCol);
+        if (bold) drawGlyph(ch, cx + 1, y, drawCol);
+        if (underline) {
+          ctx.fillStyle = drawCol;
+          ctx.fillRect(cx, y + 8, w + (bold ? 1 : 0), 1);
+        }
+        if (strike) {
+          ctx.fillStyle = drawCol;
+          ctx.fillRect(cx, y + 4, w + (bold ? 1 : 0), 1);
+        }
       }
       cx += w;
       i++;
@@ -1080,37 +1102,302 @@ function el(tag, cls, text) {
   return e;
 }
 function cloneJson(v) { return parseLosslessJson(stringifyLossless(v == null ? {} : v)); }
-function buildPalette() {
-  const pal = $('colorPalette');
-  if (!pal) return;
-  pal.innerHTML = '';
-  for (const c of MC_COLORS) {
-    const b = el('button', 'swatch');
-    b.type = 'button';
-    b.title = c.name + ' (§' + c.code + ')';
-    b.style.background = c.css;
-    b.onmousedown = (ev) => ev.preventDefault();
-    b.onclick = () => insertColor(c.code);
-    pal.appendChild(b);
+const LEGACY_HEX_TO_CODE = {};
+COLORS.forEach((hex, i) => { LEGACY_HEX_TO_CODE[hex.toUpperCase()] = i.toString(16); });
+function cssColorToHex(color) {
+  if (!color) return '';
+  let m = color.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/);
+  if (m) {
+    return '#' + [m[1], m[2], m[3]].map(v => Number(v).toString(16).padStart(2, '0')).join('').toUpperCase();
   }
-  const reset = el('button', 'swatch reset', 'R');
-  reset.type = 'button';
-  reset.title = 'Reset color (§r)';
-  reset.onmousedown = (ev) => ev.preventDefault();
-  reset.onclick = () => insertColor('r');
-  pal.appendChild(reset);
+  if (/^#[0-9a-fA-F]{6}$/.test(color)) return color.toUpperCase();
+  return '';
 }
-function insertColor(code) {
-  const target = state.lastTextField || $('fDesc');
-  if (!target) return;
-  const start = target.selectionStart ?? target.value.length;
-  const end = target.selectionEnd ?? start;
-  const text = '§' + code;
-  target.value = target.value.slice(0, start) + text + target.value.slice(end);
-  const pos = start + text.length;
-  target.focus();
-  target.setSelectionRange(pos, pos);
-  target.dispatchEvent(new Event('input', { bubbles: true }));
+function richStyleForElement(node, baseHex) {
+  const cs = getComputedStyle(node);
+  const hex = cssColorToHex(cs.color);
+  let colorToken = '';
+  if (hex && hex !== baseHex) {
+    const legacy = LEGACY_HEX_TO_CODE[hex];
+    colorToken = legacy !== undefined ? '§' + legacy : '&#' + hex.slice(1);
+  }
+  const weight = parseInt(cs.fontWeight, 10) || (cs.fontWeight === 'bold' ? 700 : 400);
+  const deco = (cs.textDecorationLine || cs.textDecoration || '');
+  return {
+    colorToken,
+    bold: weight >= 600,
+    italic: cs.fontStyle === 'italic' || cs.fontStyle === 'oblique',
+    underline: deco.includes('underline'),
+    strike: deco.includes('line-through')
+  };
+}
+function serializeRichEditor(root) {
+  const baseHex = cssColorToHex(getComputedStyle(root).color) || '#F1E8D8';
+  let out = '';
+  let current = { colorToken: '', bold: false, italic: false, underline: false, strike: false };
+  function keyOf(st) { return `${st.colorToken}|${st.bold ? 1 : 0}|${st.italic ? 1 : 0}|${st.underline ? 1 : 0}|${st.strike ? 1 : 0}`; }
+  function emitStyle(target) {
+    const k = keyOf(target);
+    if (k === keyOf(current)) return '';
+    current = { ...target };
+    let code = '§r';
+    if (target.colorToken) code += target.colorToken;
+    if (target.bold) code += '§l';
+    if (target.italic) code += '§o';
+    if (target.underline) code += '§n';
+    if (target.strike) code += '§m';
+    return code;
+  }
+  function walk(node, style) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = (node.nodeValue || '').replace(/\u00A0/g, ' ');
+      for (const ch of text) {
+        if (ch === '\u200B') continue;
+        if (ch === '\n') { out += '\n'; continue; }
+        out += emitStyle(style) + ch;
+      }
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const tag = node.tagName;
+    if (tag === 'BR') { out += '\n'; return; }
+    if (tag === 'DIV' || tag === 'P' || tag === 'LI') {
+      if (out.length && !out.endsWith('\n')) out += '\n';
+      if (!node.childNodes.length) { out += '\n'; return; }
+      if (node.childNodes.length === 1 && node.firstChild.nodeType === Node.ELEMENT_NODE && node.firstChild.tagName === 'BR') {
+        out += '\n';
+        return;
+      }
+      const childStyle = richStyleForElement(node, baseHex);
+      for (const child of node.childNodes) walk(child, childStyle);
+      return;
+    }
+    const childStyle = richStyleForElement(node, baseHex);
+    if (node.dataset && node.dataset.bqOpen) out += node.dataset.bqOpen;
+    for (const child of node.childNodes) walk(child, childStyle);
+    if (node.dataset && node.dataset.bqClose) out += node.dataset.bqClose;
+  }
+  const defaultStyle = { colorToken: '', bold: false, italic: false, underline: false, strike: false };
+  for (const child of root.childNodes) walk(child, defaultStyle);
+  if (keyOf(current) !== keyOf(defaultStyle)) out += '§r';
+  return out;
+}
+function renderMinecraftRich(container, raw) {
+  container.innerHTML = '';
+  raw = String(raw == null ? '' : raw);
+  const st = { color: '', bold: false, italic: false, underline: false, strike: false, rainbow: false };
+  let parent = container;
+  const stack = [];
+  let runText = '', runColor = '', runKey = '', runState = null;
+  let charIndex = 0;
+  function styleKey(color) {
+    return `${color}|${st.bold ? 1 : 0}|${st.italic ? 1 : 0}|${st.underline ? 1 : 0}|${st.strike ? 1 : 0}`;
+  }
+  function flushRun() {
+    if (!runText) return;
+    const needsSpan = !!runColor || (runState && (runState.bold || runState.italic || runState.underline || runState.strike));
+    if (needsSpan) {
+      const span = document.createElement('span');
+      if (runColor) span.style.color = runColor;
+      if (runState.bold) span.style.fontWeight = 'bold';
+      if (runState.italic) span.style.fontStyle = 'italic';
+      const deco = [];
+      if (runState.underline) deco.push('underline');
+      if (runState.strike) deco.push('line-through');
+      if (deco.length) span.style.textDecoration = deco.join(' ');
+      span.textContent = runText;
+      parent.appendChild(span);
+    } else {
+      parent.appendChild(document.createTextNode(runText));
+    }
+    runText = ''; runKey = '';
+  }
+  function appendChar(ch, color) {
+    const key = styleKey(color);
+    if (key !== runKey) {
+      flushRun();
+      runColor = color;
+      runState = { bold: st.bold, italic: st.italic, underline: st.underline, strike: st.strike };
+      runKey = key;
+    }
+    runText += ch;
+  }
+  let i = 0;
+  while (i < raw.length) {
+    if (raw[i] === '[') {
+      const m = raw.slice(i).match(/^\[(\/?)([A-Za-z0-9_-]+)\]/);
+      if (m) {
+        flushRun();
+        if (!m[1]) {
+          const span = document.createElement('span');
+          span.dataset.bqOpen = m[0];
+          span.dataset.bqClose = '[/' + m[2] + ']';
+          parent.appendChild(span);
+          stack.push({ tag: m[2], parent, el: span });
+          parent = span;
+        } else {
+          for (let k = stack.length - 1; k >= 0; k--) {
+            if (stack[k].tag === m[2]) {
+              const entry = stack[k];
+              stack.length = k;
+              parent = entry.parent;
+              break;
+            }
+          }
+        }
+        i += m[0].length;
+        continue;
+      }
+    }
+    const tc = parseTextCode(raw, i);
+    if (tc) {
+      flushRun();
+      if (tc.type === 'color') { st.color = tc.color; st.rainbow = false; }
+      else if (tc.type === 'reset') { st.color = ''; st.bold = st.italic = st.underline = st.strike = false; st.rainbow = false; }
+      else if (tc.type === 'gradient') { st.color = tc.start; st.rainbow = false; }
+      else if (tc.type === 'rainbow') { st.rainbow = true; }
+      else if (tc.type === 'bold') st.bold = true;
+      else if (tc.type === 'italic') st.italic = true;
+      else if (tc.type === 'underline') st.underline = true;
+      else if (tc.type === 'strike') st.strike = true;
+      i += tc.len;
+      continue;
+    }
+    const ch = raw[i];
+    let color = st.color;
+    if (st.rainbow && ch !== ' ') color = RAINBOW[charIndex % RAINBOW.length];
+    appendChar(ch, color);
+    if (ch !== ' ') charIndex++;
+    i++;
+  }
+  flushRun();
+}
+function syncRichEditor(editor) {
+  if (!editor) return;
+  const hidden = editor.id === 'fNameRich' ? $('fName') : $('fDesc');
+  if (hidden) hidden.value = serializeRichEditor(editor);
+}
+function syncAllRichEditors() {
+  if ($('fNameRich')) syncRichEditor($('fNameRich'));
+  if ($('fDescRich')) syncRichEditor($('fDescRich'));
+}
+function setRichEditor(id, text) {
+  const editor = $(id);
+  if (!editor) return;
+  renderMinecraftRich(editor, text || '');
+  updateFormatButtons(editor);
+}
+function updateFormatButtons(editor) {
+  if (!editor) return;
+  const bar = document.querySelector(`.format-bar[data-for="${editor.id}"]`);
+  if (!bar) return;
+  bar.querySelectorAll('.format-btn').forEach(btn => {
+    const cmd = btn.dataset.cmd;
+    if (!cmd || cmd === 'color' || cmd === 'removeFormat') return;
+    let on = false;
+    try { on = document.queryCommandState(cmd); } catch (e) {}
+    btn.classList.toggle('active', !!on);
+  });
+}
+function applyRichCommand(editor, cmd, value) {
+  editor.focus();
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount || !editor.contains(sel.anchorNode)) {
+    const r = document.createRange();
+    r.selectNodeContents(editor);
+    r.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+  const range = sel.getRangeAt(0);
+  if (range.collapsed) {
+    const span = document.createElement('span');
+    if (cmd === 'color') span.style.color = value;
+    else if (cmd === 'removeFormat') {
+      span.style.color = getComputedStyle(editor).color;
+      span.style.fontWeight = 'normal';
+      span.style.fontStyle = 'normal';
+      span.style.textDecoration = 'none';
+    } else {
+      let active = false;
+      try { active = document.queryCommandState(cmd); } catch (e) {}
+      if (cmd === 'bold') span.style.fontWeight = active ? 'normal' : 'bold';
+      else if (cmd === 'italic') span.style.fontStyle = active ? 'normal' : 'italic';
+      else if (cmd === 'underline') span.style.textDecoration = active ? 'none' : 'underline';
+      else if (cmd === 'strike') span.style.textDecoration = active ? 'none' : 'line-through';
+    }
+    span.appendChild(document.createTextNode('\u200B'));
+    range.deleteContents();
+    range.insertNode(span);
+    const r = document.createRange();
+    r.setStart(span.firstChild, 1);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  } else {
+    try { document.execCommand('styleWithCSS', false, true); } catch (e) {}
+    if (cmd === 'color') document.execCommand('foreColor', false, value);
+    else if (cmd === 'removeFormat') document.execCommand('removeFormat', false, null);
+    else document.execCommand(cmd, false, null);
+  }
+  syncRichEditor(editor);
+  updateFormatButtons(editor);
+}
+function buildRichToolbars() {
+  document.querySelectorAll('.format-bar').forEach(bar => {
+    const editor = $(bar.dataset.for);
+    if (!editor) return;
+    bar.innerHTML = '';
+    const addBtn = (html, title, cmd, val) => {
+      const b = el('button', 'format-btn');
+      b.type = 'button';
+      b.innerHTML = html;
+      b.title = title;
+      b.dataset.cmd = cmd;
+      b.onmousedown = (ev) => ev.preventDefault();
+      b.onclick = () => applyRichCommand(editor, cmd, val);
+      bar.appendChild(b);
+      return b;
+    };
+    addBtn('<b>B</b>', 'Bold', 'bold');
+    addBtn('<i>I</i>', 'Italic', 'italic');
+    addBtn('<u>U</u>', 'Underline', 'underline');
+    addBtn('<s>S</s>', 'Strikethrough', 'strike');
+    bar.appendChild(el('span', 'format-sep'));
+    for (const c of MC_COLORS) {
+      const b = el('button', 'format-swatch');
+      b.type = 'button';
+      b.style.background = c.css;
+      b.title = c.name;
+      b.onmousedown = (ev) => ev.preventDefault();
+      b.onclick = () => applyRichCommand(editor, 'color', c.css);
+      bar.appendChild(b);
+    }
+    const reset = el('button', 'format-swatch reset', 'R');
+    reset.type = 'button';
+    reset.title = 'Reset formatting';
+    reset.onmousedown = (ev) => ev.preventDefault();
+    reset.onclick = () => applyRichCommand(editor, 'removeFormat', null);
+    bar.appendChild(reset);
+  });
+}
+function attachRichEditor(editorId, hiddenId, singleLine) {
+  const editor = $(editorId);
+  if (!editor) return;
+  editor.addEventListener('focus', () => { state.activeRich = editor; });
+  editor.addEventListener('input', () => { syncRichEditor(editor); updateFormatButtons(editor); });
+  editor.addEventListener('keyup', () => updateFormatButtons(editor));
+  editor.addEventListener('mouseup', () => updateFormatButtons(editor));
+  if (singleLine) {
+    editor.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') ev.preventDefault();
+    });
+  }
+  editor.addEventListener('paste', (ev) => {
+    ev.preventDefault();
+    const text = (ev.clipboardData || window.clipboardData).getData('text/plain');
+    document.execCommand('insertText', false, text);
+  });
 }
 function sortedTaskEntries(tasks) {
   return Object.entries(tasks || {})
@@ -1695,10 +1982,12 @@ function addTask() {
   state.dirty = true;
 }
 function setupEditor() {
-  buildPalette();
-  const nameEl = $('fName'), descEl = $('fDesc');
-  if (nameEl) nameEl.addEventListener('focus', () => { state.lastTextField = nameEl; });
-  if (descEl) descEl.addEventListener('focus', () => { state.lastTextField = descEl; });
+  buildRichToolbars();
+  attachRichEditor('fNameRich', 'fName', true);
+  attachRichEditor('fDescRich', 'fDesc', false);
+  document.addEventListener('selectionchange', () => {
+    if (state.activeRich) updateFormatButtons(state.activeRich);
+  });
   if ($('fIcon')) {
     $('fIcon').addEventListener('input', () => { state.questIconObj = null; });
     attachItemAutocomplete($('fIcon'), null, item => {
@@ -1778,6 +2067,8 @@ function selectQuest(qid) {
   $('editorTitle').textContent = questProp(q, 'name:8', 'Quest');
   $('fName').value = questProp(q, 'name:8', '');
   $('fDesc').value = questProp(q, 'desc:8', '');
+  setRichEditor('fNameRich', $('fName').value);
+  setRichEditor('fDescRich', $('fDesc').value);
   const ic = questProp(q, 'icon:10') || {};
   state.questIconObj = ic && typeof ic === 'object' ? cloneJson(ic) : null;
   $('fIcon').value = ic && typeof ic === 'object' ? (ic['id:8'] || '') : '';
@@ -2169,7 +2460,7 @@ canvas.addEventListener('pointercancel', endPointer);
 window.addEventListener('resize', () => { scheduleDraw(); });
 window.addEventListener('keydown', (ev) => {
   const tag = (ev.target && ev.target.tagName || '').toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || (ev.target && ev.target.isContentEditable)) return;
   const mod = ev.ctrlKey || ev.metaKey;
   const k = ev.key.toLowerCase();
   if (mod && k === 'z') { ev.preventDefault(); if (ev.shiftKey) redo(); else undo(); return; }

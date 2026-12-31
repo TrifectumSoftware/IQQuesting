@@ -86,9 +86,23 @@
       </div>
       <div class="editor-body">
         <div class="tab-panel" data-panel="general">
-          <div class="field"><label>Name</label><input id="fName"></div>
-          <div class="field"><label>Description</label><textarea id="fDesc" rows="5"></textarea></div>
-          <div class="field"><label>Text colors</label><div id="colorPalette" class="palette"></div><div class="hint">Inserts a color code at the cursor in Name or Description.</div></div>
+          <div class="field">
+            <label>Name</label>
+            <div class="rich-field">
+              <div class="format-bar" data-for="fNameRich"></div>
+              <div id="fNameRich" class="rich-editor single-line" contenteditable="true" spellcheck="false" data-placeholder="Quest name"></div>
+              <input id="fName" type="hidden">
+            </div>
+          </div>
+          <div class="field">
+            <label>Description</label>
+            <div class="rich-field">
+              <div class="format-bar" data-for="fDescRich"></div>
+              <div id="fDescRich" class="rich-editor" contenteditable="true" spellcheck="false" data-placeholder="Description"></div>
+              <textarea id="fDesc" class="hidden"></textarea>
+            </div>
+          </div>
+          <div class="hint">Select text, or place the cursor, then use the formatting bar above the field. Bold, italic, underline, strike and colors are stored as Minecraft formatting codes.</div>
           <div class="field"><label>Icon ID</label><div class="input-row"><input id="fIcon"><button id="fIconPick" class="mini-btn" type="button">Pick icon</button></div></div>
           <div class="row">
             <div class="field"><label>X</label><input id="fX" type="number"></div>
