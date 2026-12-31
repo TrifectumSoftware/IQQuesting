@@ -52,6 +52,7 @@ const state = {
   pickerCallback: null,
   itemCatalog: null,
   activeRich: null,
+  colorLexicon: null,
 };
 const BIG_OPEN = '\uE000BIG:', BIG_CLOSE = '\uE001';
 function parseLosslessJson(text) {
@@ -180,6 +181,7 @@ function parseDoc(doc) {
   state.format = doc['format:8'] || '3.1.0';
   state.lineOrder = list.map(x => x[0]);
   state.doc = doc;
+  state.colorLexicon = null;
   state.dirty = false;
 }
 function buildDoc() {
@@ -1077,7 +1079,7 @@ function renderLineList() {
       state.drag = null;
       $('editor').classList.add('hidden');
       state.sideOpen = false;
-      $('linesPanel').classList.remove('open');
+      setDrawerOpen(false);
       fitView();
       renderLineList();
       draw();
@@ -1343,6 +1345,286 @@ function applyRichCommand(editor, cmd, value) {
   syncRichEditor(editor);
   updateFormatButtons(editor);
 }
+const AUTO_COLOR_STOPWORDS = new Set(('the a an this that these those it its it\'s you your you\'re you\'ll we our they their i me my he she his her ' +
+  'is are was were be been being am do does did have has had can could will would should may might must shall ' +
+  'to for of in on at by with from into onto over under between after before while when if then than as and or but nor so yet ' +
+  'not no all any some many most each every other another such only just also then once here there what which who whom whose how why where ' +
+  'use using used make makes made get gets got give gives take takes open close check keep avoid wear equip install wait remember instead ' +
+  'craft crafts crafting place places press right left click clicking sneak look see find found').split(/\s+/));
+const AUTO_DANGER_WORDS = new Set(['cannot', 'can\'t', 'won\'t', 'don\'t', 'avoid', 'danger', 'dangerous', 'explode', 'explodes', 'exploding', 'explosion', 'radiation', 'radioactive', 'meltdown', 'kill', 'death', 'damage', 'destroy', 'destroying', 'banned', 'mutually', 'exclusive', 'warning', 'careful', 'beware', 'expensive', 'hot', 'molten']);
+const AUTO_HINT_WORDS = new Set(['select', 'choose', 'option', 'hint', 'tip', 'bulk', 'molds', 'mold', 'right-click', 'right-clicking', 'sneak']);
+function stripMinecraftFormatting(text) {
+  return String(text == null ? '' : text)
+    .replace(/&g&#[0-9a-fA-F]{6}&#[0-9a-fA-F]{6}/g, '')
+    .replace(/&#[0-9a-fA-F]{6}/g, '')
+    .replace(/[§&][0-9a-fk-orqgzv]/gi, '');
+}
+function dominantColor(counts) {
+  let best = null, bestN = -1, total = 0;
+  for (const [c, n] of Object.entries(counts)) { total += n; if (n > bestN) { bestN = n; best = c; } }
+  if (!best || total < 1) return null;
+  if (total === 1) return best;
+  if (bestN / total >= 0.5) return best;
+  return null;
+}
+function buildColorLexicon() {
+  if (state.colorLexicon) return state.colorLexicon;
+  const phraseCounts = new Map();
+  const wordCounts = new Map();
+  const bump = (map, key, color) => {
+    let m = map.get(key);
+    if (!m) { m = {}; map.set(key, m); }
+    m[color] = (m[color] || 0) + 1;
+  };
+  const addSpan = (span, color) => {
+    if (color === 'f' || color === '0') return;
+    const clean = span.replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[\s.,;:!?()]+|[\s.,;:!?()]+$/g, '');
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    const wordsInSpan = lower.split(/\s+/);
+    if (lower.length >= 2 && /[a-z0-9]/i.test(lower) && wordsInSpan.length <= 5 && (wordsInSpan.length > 1 || !AUTO_COLOR_STOPWORDS.has(lower))) bump(phraseCounts, lower, color);
+    for (const w of lower.match(/[a-z][a-z0-9'\-]*/g) || []) {
+      if (w.length >= 2 && !AUTO_COLOR_STOPWORDS.has(w)) bump(wordCounts, w, color);
+    }
+  };
+  for (const q of state.quests.values()) {
+    const desc = String(questProp(q, 'desc:8', ''));
+    let active = null, buf = '';
+    const flush = () => { if (active && buf.trim()) addSpan(buf, active); active = null; buf = ''; };
+    for (let i = 0; i < desc.length;) {
+      const ch = desc[i];
+      if (ch === '§' || ch === '&') {
+        if (desc.startsWith('&g&#', i) && /^&g&#[0-9a-fA-F]{6}&#[0-9a-fA-F]{6}/.test(desc.slice(i))) { flush(); i += 18; continue; }
+        if (desc[i + 1] === '#') {
+          const m = desc.slice(i + 2).match(/^[0-9a-fA-F]{6}/);
+          if (m) { flush(); i += 8; continue; }
+        }
+        const c = (desc[i + 1] || '').toLowerCase();
+        if (/[0-9a-f]/.test(c)) { flush(); active = c; i += 2; continue; }
+        if (c === 'r') { flush(); i += 2; continue; }
+        if (/[l-o]/.test(c) || c === 'k') { i += 2; continue; }
+        if (c === 'q' || c === 'g' || c === 'z' || c === 'v') { flush(); i += 2; continue; }
+      }
+      if (active) buf += ch;
+      i++;
+    }
+    flush();
+  }
+  const phraseMap = new Map();
+  for (const [phrase, counts] of phraseCounts) {
+    const c = dominantColor(counts);
+    if (c) phraseMap.set(phrase, c);
+  }
+  const wordMap = new Map();
+  for (const [word, counts] of wordCounts) {
+    const c = dominantColor(counts);
+    if (c) wordMap.set(word, c);
+  }
+  const phrases = [...phraseMap.entries()]
+    .map(([key, color]) => ({ key, color, words: key.split(/\s+/) }))
+    .filter(p => p.words.length >= 2)
+    .sort((a, b) => b.words.length - a.words.length || b.key.length - a.key.length);
+  const wordPhrases = [...phraseMap.entries()]
+    .map(([key, color]) => ({ key, color, words: key.split(/\s+/) }))
+    .filter(p => p.words.length === 1)
+    .sort((a, b) => b.key.length - a.key.length);
+  state.colorLexicon = { phraseMap, wordMap, phrases, wordPhrases };
+  return state.colorLexicon;
+}
+function autoColorTokenize(text) {
+  const tokens = [];
+  let i = 0, urlDepth = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    const rest = text.slice(i);
+    const um = rest.match(/^https?:\/\/[^\s\[\]]+/);
+    if (um) {
+      tokens.push({ type: 'raw', raw: um[0] });
+      i += um[0].length;
+      continue;
+    }
+    if (ch === '[') {
+      const m = rest.match(/^\[quest\]([\s\S]*?)\[\/quest\]/i);
+      if (m) {
+        tokens.push({ type: 'link', raw: m[0], inner: m[1] });
+        i += m[0].length;
+        continue;
+      }
+      const m2 = rest.match(/^\[\/?[A-Za-z0-9_-]+\]/);
+      if (m2) {
+        const tag = m2[0];
+        if (/^\[url\]$/i.test(tag)) urlDepth++;
+        else if (/^\[\/url\]$/i.test(tag) && urlDepth > 0) urlDepth--;
+        tokens.push({ type: urlDepth > 0 && !/^\[\/?url\]$/i.test(tag) ? 'raw' : 'tag', raw: tag });
+        i += tag.length;
+        continue;
+      }
+    }
+    if (/\s/.test(ch)) {
+      let j = i;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      tokens.push({ type: urlDepth > 0 ? 'raw' : 'space', raw: text.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z0-9]/.test(ch)) {
+      let j = i;
+      while (j < text.length && /[A-Za-z0-9'’\-]/.test(text[j])) j++;
+      const raw = text.slice(i, j);
+      tokens.push(urlDepth > 0 ? { type: 'raw', raw } : { type: 'word', raw, lower: raw.toLowerCase() });
+      i = j;
+      continue;
+    }
+    tokens.push({ type: urlDepth > 0 ? 'raw' : 'punct', raw: ch });
+    i++;
+  }
+  return tokens;
+}
+function autoColorPhraseAt(tokens, start, lex) {
+  let pos = start;
+  const words = [];
+  let best = null;
+  for (let count = 0; count < 5; count++) {
+    if (pos >= tokens.length || tokens[pos].type !== 'word') break;
+    words.push(tokens[pos].lower);
+    const end = pos;
+    if (words.length >= 2) {
+      const key = words.join(' ');
+      const c = lex.phraseMap.get(key);
+      if (c) best = { start, end, color: c, key };
+    }
+    if (end + 1 >= tokens.length) break;
+    const sep = tokens[end + 1];
+    if (!sep || sep.type !== 'space' || sep.raw !== ' ') break;
+    if (end + 2 >= tokens.length || tokens[end + 2].type !== 'word') break;
+    pos = end + 2;
+  }
+  return best;
+}
+function autoColorLookup(text) {
+  const lex = buildColorLexicon();
+  const clean = text.replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase().replace(/^[\s.,;:!?()]+|[\s.,;:!?()]+$/g, '');
+  if (!clean) return null;
+  if (lex.phraseMap.has(clean)) return lex.phraseMap.get(clean);
+  const words = clean.match(/[a-z][a-z0-9'\-]*/g) || [];
+  for (const w of words) {
+    if (lex.wordMap.has(w)) return lex.wordMap.get(w);
+  }
+  return null;
+}
+function autoColorWordColor(token, tokens, i) {
+  const lex = buildColorLexicon();
+  const raw = token.raw, lower = token.lower;
+  if (lex.wordMap.has(lower)) return lex.wordMap.get(lower);
+  for (const wp of lex.wordPhrases) {
+    if (wp.key === lower) return wp.color;
+  }
+  if (/^[0-9][0-9,.\-xX]*[a-zA-Z%]*$/.test(raw)) return '6';
+  if (/^[A-Z0-9\-]{2,8}$/.test(raw) && /[A-Z]{2,}/.test(raw)) return '6';
+  if (AUTO_DANGER_WORDS.has(lower)) return 'c';
+  if (AUTO_HINT_WORDS.has(lower)) return 'e';
+  if (/^[A-Z][a-z][A-Za-z0-9'\-]*$/.test(raw) && raw.length > 2 && !AUTO_COLOR_STOPWORDS.has(lower)) return '6';
+  return null;
+}
+function autoColorCapitalizedPhrase(tokens, start, lex) {
+  let pos = start;
+  const words = [];
+  let end = start;
+  let first = true;
+  while (pos < tokens.length && tokens[pos].type === 'word') {
+    const raw = tokens[pos].raw;
+    const lower = tokens[pos].lower;
+    const isCap = /^[A-Z][a-z0-9'\-]*$/.test(raw) || (/^[A-Z0-9\-]{2,}$/.test(raw) && /[A-Z]/.test(raw));
+    const isConnector = !first && /^(of|and|or|the|for|with|to|in|on|at|by)$/.test(lower);
+    if (!isCap && !isConnector) break;
+    if (first && AUTO_COLOR_STOPWORDS.has(lower)) break;
+    if (!first && isConnector) {
+      // only keep connector if followed by a capitalized word
+      const n1 = tokens[pos + 1], n2 = tokens[pos + 2];
+      if (!n2 || n1.type !== 'space' || n1.raw !== ' ' || n2.type !== 'word' || !/^[A-Z]/.test(n2.raw)) break;
+    }
+    words.push(raw);
+    end = pos;
+    first = false;
+    if (pos + 1 >= tokens.length) break;
+    const sep = tokens[pos + 1];
+    if (!sep || sep.type !== 'space' || sep.raw !== ' ') break;
+    if (pos + 2 >= tokens.length) break;
+    const next = tokens[pos + 2];
+    if (next.type !== 'word') break;
+    pos = pos + 2;
+  }
+  if (!words.length) return null;
+  if (words.length === 1) {
+    const only = words[0];
+    if (only.length < 4 && !/[0-9]/.test(only)) return null;
+  }
+  const key = words.join(' ').toLowerCase();
+  const color = lex.phraseMap.get(key) || words.map(w => lex.wordMap.get(w.toLowerCase())).find(Boolean) || '6';
+  return { start, end, color, key };
+}
+function autoColorizeText(raw) {
+  const lex = buildColorLexicon();
+  const plain = stripMinecraftFormatting(raw).replace(/\r\n?/g, '\n');
+  const tokens = autoColorTokenize(plain);
+  const selected = new Array(tokens.length).fill(null);
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok.type === 'link') {
+      const inner = tok.inner.replace(/\[[^\]]*\]/g, ' ').trim();
+      const color = autoColorLookup(inner) || (AUTO_DANGER_WORDS.has(inner.toLowerCase()) ? 'c' : '6');
+      selected[i] = color;
+      i++;
+      continue;
+    }
+    if (tok.type !== 'word') { i++; continue; }
+    const phrase = autoColorPhraseAt(tokens, i, lex);
+    if (phrase) {
+      for (let k = phrase.start; k <= phrase.end; k++) selected[k] = phrase.color;
+      i = phrase.end + 1;
+      continue;
+    }
+    const cap = autoColorCapitalizedPhrase(tokens, i, lex);
+    if (cap) {
+      for (let k = cap.start; k <= cap.end; k++) selected[k] = cap.color;
+      i = cap.end + 1;
+      continue;
+    }
+    const color = autoColorWordColor(tok, tokens, i);
+    if (color) selected[i] = color;
+    i++;
+  }
+  let out = '';
+  for (let k = 0; k < tokens.length;) {
+    const color = selected[k];
+    if (!color) { out += tokens[k].raw; k++; continue; }
+    let run = '', j = k;
+    while (j < tokens.length) {
+      if (selected[j] === color) { run += tokens[j].raw; j++; }
+      else if (tokens[j].type === 'space' && tokens[j].raw === ' ' && j + 1 < tokens.length && selected[j + 1] === color) {
+        run += tokens[j].raw;
+        j++;
+      } else break;
+    }
+    out += '§' + color + run + '§r';
+    k = j;
+  }
+  return out;
+}
+function autoColorizeDescription(editor) {
+  const current = serializeRichEditor(editor);
+  if (!stripMinecraftFormatting(current).trim()) {
+    toast('Description is empty');
+    return;
+  }
+  const colored = autoColorizeText(current);
+  renderMinecraftRich(editor, colored);
+  syncRichEditor(editor);
+  state.dirty = true;
+  updateFormatButtons(editor);
+  toast('Auto-colored description');
+}
 function buildRichToolbars() {
   document.querySelectorAll('.format-bar').forEach(bar => {
     const editor = $(bar.dataset.for);
@@ -1359,6 +1641,15 @@ function buildRichToolbars() {
       bar.appendChild(b);
       return b;
     };
+    if (bar.dataset.for === 'fDescRich') {
+      const auto = el('button', 'format-btn auto-color-btn', 'Auto color');
+      auto.type = 'button';
+      auto.title = 'Automatically apply quest-pack color patterns to the description';
+      auto.onmousedown = (ev) => ev.preventDefault();
+      auto.onclick = () => autoColorizeDescription(editor);
+      bar.appendChild(auto);
+      bar.appendChild(el('span', 'format-sep'));
+    }
     addBtn('<b>B</b>', 'Bold', 'bold');
     addBtn('<i>I</i>', 'Italic', 'italic');
     addBtn('<u>U</u>', 'Underline', 'underline');
@@ -2252,7 +2543,12 @@ $('loginForm').onsubmit = async (ev) => {
   }
 };
 $('logoutBtn').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); location.reload(); };
-$('menuBtn').onclick = () => { $('linesPanel').classList.toggle('open'); };
+function setDrawerOpen(open) {
+  $('linesPanel').classList.toggle('open', open);
+  $('drawerBackdrop').classList.toggle('hidden', !open);
+}
+$('menuBtn').onclick = () => { setDrawerOpen(!$('linesPanel').classList.contains('open')); };
+$('drawerBackdrop').onclick = () => setDrawerOpen(false);
 $('fitBtn').onclick = () => { fitView(); draw(); };
 $('pullBtn').onclick = async () => { if (state.dirty && !confirm('Discard unsaved changes?')) return; await loadWorking(); };
 $('saveBtn').onclick = () => saveWorking(false);
