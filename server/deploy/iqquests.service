@@ -22,7 +22,7 @@ ProtectHome=true
 ReadWritePaths=/opt/server-projects/iqquests/data
 Environment=IQQUESTS_DATA_DIR=/opt/server-projects/iqquests/data
 Environment=IQQUESTS_WEB_DIR=/opt/server-projects/iqquests/web
-Environment=IQQUESTS_BIND=127.0.0.1:8090
+Environment=IQQUESTS_BIND=127.0.0.1:8091
 
 [Install]
 WantedBy=multi-user.target

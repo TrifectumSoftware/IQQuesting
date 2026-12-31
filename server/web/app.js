@@ -21,12 +21,15 @@ const state = {
   themes: [],
   theme: null,
   themeImages: {},
+  themePromises: {},
+  glyphCache: new Map(),
   fontImg: null,
   fontWidths: {},
-  itemIndex: {},
-  itemImages: {},
+  itemIndex: { icons: {}, cell: 16 },
+  atlasImg: null,
   sideOpen: false,
   dirty: false,
+  drawPending: false,
 };
 const COLORS = [
   '#000000','#0000AA','#00AA00','#00AAAA','#AA0000','#AA00AA','#AA5500','#AAAAAA',
@@ -51,6 +54,14 @@ function toast(msg, ms = 2600) {
   el.classList.remove('hidden');
   clearTimeout(toast._t);
   toast._t = setTimeout(() => el.classList.add('hidden'), ms);
+}
+function scheduleDraw() {
+  if (state.drawPending) return;
+  state.drawPending = true;
+  requestAnimationFrame(() => {
+    state.drawPending = false;
+    draw();
+  });
 }
 function idKey(v) {
   const h = v['questIDHigh:4'] ?? v['questLineIDHigh:4'] ?? 0;
@@ -137,12 +148,14 @@ function lineIcon(lid) {
   return questProp(state.lines.get(lid), 'icon:10', null);
 }
 function isFolder(lid) {
-  return !!getNum(state.lines.get(lid), 'isFolder:1', 0);
+  return !!questProp(state.lines.get(lid), 'isFolder:1', 0);
 }
-function itemUrl(id) {
-  if (!id) return null;
-  const f = state.itemIndex[id];
-  return f ? '/assets/items/' + encodeURIComponent(f) : null;
+function iconEntry(id, damage = 0) {
+  const icons = state.itemIndex && state.itemIndex.icons;
+  if (!icons) return icons && icons._placeholder ? icons._placeholder : null;
+  if (!id) return icons._placeholder || null;
+  const d = Number(damage) || 0;
+  return icons[`${id}#${d}`] || icons[`${id}#0`] || icons[id] || icons._placeholder || null;
 }
 function loadImage(src) {
   return new Promise((resolve) => {
@@ -154,18 +167,25 @@ function loadImage(src) {
 }
 function loadThemeAssets() {
   const t = state.theme;
-  if (!t) return;
+  if (!t) return Promise.resolve();
   const urls = new Set();
   for (const tex of Object.values(t.textures || {})) {
     const atlas = tex.atlas || '';
     const file = atlas.split('/').pop();
     if (file) urls.add('/assets/bq/' + file);
   }
+  const jobs = [];
   for (const u of urls) {
-    if (!state.themeImages[u]) {
-      loadImage(u).then(img => { if (img) { state.themeImages[u] = img; draw(); } });
+    if (state.themeImages[u]) continue;
+    if (!state.themePromises[u]) {
+      state.themePromises[u] = loadImage(u).then(img => {
+        if (img) { state.themeImages[u] = img; scheduleDraw(); }
+        return img;
+      });
     }
+    jobs.push(state.themePromises[u]);
   }
+  return Promise.all(jobs);
 }
 function themeColor(key, fallback) {
   const c = state.theme && state.theme.colors && state.theme.colors[key];
@@ -204,7 +224,22 @@ function drawThemeTexture(key, x, y, w, h) {
   draw(sx + pl, sy + sh - pb, srcCw, pb, x + dl, y + h - db, dstCw, db);
   draw(sx, sy + pt, pl, srcCh, x, y + dt, dl, dstCh);
   draw(sx + sw - pr, sy + pt, pr, srcCh, x + w - dr, y + dt, dr, dstCh);
-  draw(sx + pl, sy + pt, srcCw, srcCh, x + dl, y + dt, dstCw, dstCh);
+  if (tex.sliceMode === 2 && srcCw > 0 && srcCh > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x + dl, y + dt, dstCw, dstCh);
+    ctx.clip();
+    for (let ty = y + dt; ty < y + dt + dstCh; ty += srcCh) {
+      for (let tx = x + dl; tx < x + dl + dstCw; tx += srcCw) {
+        const dw = Math.min(srcCw, x + dl + dstCw - tx);
+        const dh = Math.min(srcCh, y + dt + dstCh - ty);
+        ctx.drawImage(img, sx + pl, sy + pt, dw, dh, tx, ty, dw, dh);
+      }
+    }
+    ctx.restore();
+  } else {
+    draw(sx + pl, sy + pt, srcCw, srcCh, x + dl, y + dt, dstCw, dstCh);
+  }
   return true;
 }
 function fontWidth(ch) {
@@ -246,9 +281,28 @@ function drawMinecraftText(text, x, y, color = '#FFFFFF', shadow = false) {
   }
   return cx - x;
 }
-function drawGlyph(ch, x, y, color) {
+function glyphCanvas(ch, color) {
+  const key = color + '|' + ch;
+  let off = state.glyphCache.get(key);
+  if (off) return off;
   const code = ch.charCodeAt(0);
-  if (code < 32 || code > 126 || !state.fontImg) {
+  if (code < 32 || code > 126 || !state.fontImg) return null;
+  const gx = (code % 16) * 8;
+  const gy = Math.floor(code / 16) * 8;
+  off = document.createElement('canvas');
+  off.width = 8; off.height = 8;
+  const c = off.getContext('2d');
+  c.imageSmoothingEnabled = false;
+  c.drawImage(state.fontImg, gx, gy, 8, 8, 0, 0, 8, 8);
+  c.globalCompositeOperation = 'source-in';
+  c.fillStyle = color;
+  c.fillRect(0, 0, 8, 8);
+  state.glyphCache.set(key, off);
+  return off;
+}
+function drawGlyph(ch, x, y, color) {
+  const off = glyphCanvas(ch, color);
+  if (!off) {
     ctx.save();
     ctx.fillStyle = color;
     ctx.font = '8px monospace';
@@ -256,15 +310,6 @@ function drawGlyph(ch, x, y, color) {
     ctx.restore();
     return;
   }
-  const gx = (code % 16) * 8;
-  const gy = Math.floor(code / 16) * 8;
-  const off = document.createElement('canvas');
-  off.width = 8; off.height = 8;
-  const c = off.getContext('2d');
-  c.drawImage(state.fontImg, gx, gy, 8, 8, 0, 0, 8, 8);
-  c.globalCompositeOperation = 'source-in';
-  c.fillStyle = color;
-  c.fillRect(0, 0, 8, 8);
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(off, 0, 0, 8, 8, x, y, 8, 8);
 }
@@ -315,43 +360,37 @@ function screenToWorld(x, y) {
   return { x: (x - state.view.x) / state.view.zoom, y: (y - state.view.y) / state.view.zoom };
 }
 function drawPanelBox(x, y, w, h) {
-  if (!drawThemeTexture('betterquesting:panel_main', x, y, w, h)) {
+  if (!drawThemeTexture('betterquesting:tooltip_bg', x, y, w, h)) {
     ctx.fillStyle = 'rgba(20,25,32,.92)';
     ctx.fillRect(x, y, w, h);
     ctx.strokeStyle = '#4b5b6d';
     ctx.strokeRect(x + .5, y + .5, w - 1, h - 1);
   }
 }
-function drawIcon(id, x, y, size) {
-  const url = itemUrl(id);
-  if (url) {
-    if (!state.itemImages[url]) {
-      const img = new Image();
-      img.onload = () => { state.itemImages[url] = img; draw(); };
-      img.onerror = () => { state.itemImages[url] = false; };
-      img.src = url;
-    }
-    const img = state.itemImages[url];
-    if (img && img !== false) {
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(img, x, y, size, size);
-      return;
-    }
+function drawIcon(icon, x, y, size) {
+  let id = '', damage = 0;
+  if (typeof icon === 'string') id = icon;
+  else if (icon && typeof icon === 'object') {
+    id = icon['id:8'] || '';
+    damage = icon['Damage:2'] || 0;
+  }
+  const pos = iconEntry(id, damage);
+  if (pos && state.atlasImg) {
+    const cell = state.itemIndex.cell || 16;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(state.atlasImg, pos[0], pos[1], cell, cell, x, y, size, size);
+    return;
+  }
+  if (state.atlasImg && state.itemIndex.icons && state.itemIndex.icons._placeholder) {
+    const pos2 = state.itemIndex.icons._placeholder;
+    const cell = state.itemIndex.cell || 16;
+    ctx.drawImage(state.atlasImg, pos2[0], pos2[1], cell, cell, x, y, size, size);
+    return;
   }
   ctx.fillStyle = '#3b4654';
   ctx.fillRect(x, y, size, size);
   ctx.strokeStyle = '#6b7c91';
   ctx.strokeRect(x + .5, y + .5, size - 1, size - 1);
-  if (id) {
-    const label = (id.split(':').pop() || '?').replace(/^item\.|^tile\./, '').slice(0, 2).toUpperCase();
-    ctx.fillStyle = '#c9d6e2';
-    ctx.font = `${Math.max(7, Math.floor(size * 0.48))}px monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, x + size / 2, y + size / 2 + 1);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-  }
 }
 function draw() {
   const rect = canvas.getBoundingClientRect();
@@ -363,8 +402,10 @@ function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, rect.width, rect.height);
-  ctx.fillStyle = themeColor('betterquesting:gui_divider', '#101418');
-  ctx.fillRect(0, 0, rect.width, rect.height);
+  if (!drawThemeTexture('betterquesting:panel_main', 0, 0, rect.width, rect.height)) {
+    ctx.fillStyle = '#fbf3df';
+    ctx.fillRect(0, 0, rect.width, rect.height);
+  }
   const em = state.entries.get(state.selectedLine) || new Map();
   const quests = em;
   const positions = new Map();
@@ -409,8 +450,9 @@ function draw() {
       ctx.strokeStyle = selected ? '#8fd3ff' : '#5e7188';
       ctx.strokeRect(p.x + .5, p.y + .5, p.w - 1, p.h - 1);
     }
-    const isz = Math.max(8, Math.min(p.w, p.h) - Math.max(4, 4 * state.view.zoom));
-    drawIcon(iconId(q), p.x + (p.w - isz) / 2, p.y + (p.h - isz) / 2, isz);
+    const pad = Math.max(2, 4 * state.view.zoom);
+    const isz = Math.max(4, Math.min(p.w, p.h) - pad * 2);
+    drawIcon(questProp(q, 'icon:10'), p.x + (p.w - isz) / 2, p.y + (p.h - isz) / 2, isz);
   }
   if (state.hoverQuest) {
     const q = state.quests.get(state.hoverQuest);
@@ -454,10 +496,17 @@ function renderLineList() {
     const row = document.createElement('div');
     row.className = 'line-row' + (lid === state.selectedLine ? ' active' : '');
     const ic = lineIcon(lid);
-    const img = document.createElement('img');
-    const url = iconId(ic) ? itemUrl(iconId(ic)) : null;
-    img.src = url || '/assets/bq/placeholder.png';
-    row.appendChild(img);
+    const iconEl = document.createElement('div');
+    iconEl.className = 'line-icon';
+    const pos = iconEntry(ic && typeof ic === 'object' ? (ic['id:8'] || '') : (typeof ic === 'string' ? ic : ''), ic && typeof ic === 'object' ? (ic['Damage:2'] || 0) : 0);
+    if (pos) {
+      const cell = state.itemIndex.cell || 16;
+      const scale = 20 / cell;
+      iconEl.style.backgroundImage = "url('/assets/items/atlas.png')";
+      iconEl.style.backgroundSize = `${(state.itemIndex.width || 256) * scale}px ${(state.itemIndex.height || 224) * scale}px`;
+      iconEl.style.backgroundPosition = `-${pos[0] * scale}px -${pos[1] * scale}px`;
+    }
+    row.appendChild(iconEl);
     const label = document.createElement('span');
     label.textContent = lineName(lid);
     row.appendChild(label);
@@ -558,8 +607,8 @@ async function saveWorking(publish) {
     }
   }
 }
-async function initTheme() {
-  state.themes = await api('/assets/bq/bq_themes.json');
+async function initTheme(themes) {
+  state.themes = Array.isArray(themes) ? themes : [];
   const sel = $('themeSelect');
   sel.innerHTML = '';
   for (const t of state.themes) {
@@ -568,17 +617,28 @@ async function initTheme() {
     sel.appendChild(o);
   }
   const preferred = state.themes.find(t => t.themeID === 'betterquesting:light') || state.themes[0];
-  if (preferred) { sel.value = preferred.themeID; state.theme = preferred; loadThemeAssets(); }
-  sel.onchange = () => { state.theme = state.themes.find(t => t.themeID === sel.value); loadThemeAssets(); draw(); };
+  if (preferred) { sel.value = preferred.themeID; state.theme = preferred; await loadThemeAssets(); }
+  sel.onchange = async () => {
+    state.theme = state.themes.find(t => t.themeID === sel.value);
+    await loadThemeAssets();
+    draw();
+  };
 }
 async function init() {
-  state.fontImg = await loadImage('/assets/mc/ascii.png');
+  const [fontImg, itemIndex, atlasImg, themes, me] = await Promise.all([
+    loadImage('/assets/mc/ascii.png'),
+    api('/assets/items/index.json').catch(() => ({ icons: {}, cell: 16, width: 16, height: 16 })),
+    loadImage('/assets/items/atlas.png'),
+    api('/assets/bq/bq_themes.json').catch(() => []),
+    api('/api/auth/me').catch(() => null),
+  ]);
+  state.fontImg = fontImg;
+  state.itemIndex = itemIndex || { icons: {}, cell: 16, width: 16, height: 16 };
+  state.atlasImg = atlasImg;
   computeFontWidths();
-  try { state.itemIndex = await api('/assets/items/index.json'); } catch (e) { state.itemIndex = {}; }
-  await initTheme();
+  await initTheme(themes);
   try {
-    const me = await api('/api/auth/me');
-    if (me.role !== 'admin') throw new Error('not admin');
+    if (!me || me.role !== 'admin') throw new Error('not admin');
     $('app').classList.remove('hidden');
     await loadWorking();
   } catch (e) {
@@ -615,7 +675,7 @@ canvas.addEventListener('wheel', (ev) => {
   const after = screenToWorld(mx, my);
   state.view.x += (after.x - before.x) * state.view.zoom;
   state.view.y += (after.y - before.y) * state.view.zoom;
-  draw();
+  scheduleDraw();
 }, { passive: false });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerdown', (ev) => {
@@ -649,7 +709,7 @@ canvas.addEventListener('pointermove', (ev) => {
     const after = screenToWorld(cx, cy);
     state.view.x += (after.x - before.x) * state.view.zoom;
     state.view.y += (after.y - before.y) * state.view.zoom;
-    draw();
+    scheduleDraw();
     return;
   }
   if (state.dragging && state.dragStart) {
@@ -657,11 +717,11 @@ canvas.addEventListener('pointermove', (ev) => {
     if (Math.abs(dx) + Math.abs(dy) > 3) state.dragStart.moved = true;
     state.view.x = state.dragStart.vx + dx;
     state.view.y = state.dragStart.vy + dy;
-    draw();
+    scheduleDraw();
     return;
   }
   const hit = hitQuest(mx, my);
-  if (hit !== state.hoverQuest) { state.hoverQuest = hit; draw(); }
+  if (hit !== state.hoverQuest) { state.hoverQuest = hit; scheduleDraw(); }
 });
 function endPointer(ev) {
   state.pointer.delete(ev.pointerId);

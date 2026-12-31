@@ -9,13 +9,13 @@ cd server
 IQQUESTS_ADMIN_PASSWORD=admin \
 IQQUESTS_DATA_DIR=/tmp/iqquests-data \
 IQQUESTS_WEB_DIR=$PWD/web \
-IQQUESTS_BIND=127.0.0.1:8090 \
+IQQUESTS_BIND=127.0.0.1:8091 \
 ./target/debug/iqquests-server \
   --import ~/Projects/IQ-Edition-Pack/content/IQ-Edition-Pack/config/betterquesting/DefaultQuests \
   --resources ~/Projects/IQ-Edition-Pack/content/IQ-Edition-Pack/config/betterquesting/resources
 ```
 
-Dashboard: `http://127.0.0.1:8090/`
+Dashboard: `http://127.0.0.1:8091/`
 
 ## In-game developer flow
 

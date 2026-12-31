@@ -1,4 +1,4 @@
-quests.trifectum.online {
+http://quests.trifectum.online {
     encode zstd gzip
     request_body {
         max_size 64MB
@@ -11,7 +11,7 @@ quests.trifectum.online {
         Permissions-Policy "camera=(), microphone=(), geolocation=()"
         -Server
     }
-    reverse_proxy 127.0.0.1:8090 {
+    reverse_proxy 127.0.0.1:8091 {
         header_up X-Forwarded-For {remote_host}
     }
 }
