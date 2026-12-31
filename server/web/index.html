@@ -7,7 +7,7 @@
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1c1611">
 <meta name="color-scheme" content="dark">
 <title>IQQuesting Dashboard</title>
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/style.css?v=10">
 <link rel="icon" href="/assets/bq/placeholder.png">
 </head>
 <body>
@@ -99,7 +99,7 @@
             </div>
           </div>
           <div class="field">
-            <label>Description</label>
+            <div class="field-head"><label>Description</label><button id="autoColorBtn" class="inline-action" type="button" title="Automatically colorize using quest-pack patterns">Auto color</button></div>
             <div class="rich-field">
               <div class="format-bar" data-for="fDescRich"></div>
               <div id="fDescRich" class="rich-editor" contenteditable="true" spellcheck="false" data-placeholder="Description"></div>
@@ -196,12 +196,13 @@
 <div id="iconPicker" class="overlay hidden">
   <div class="card picker-card">
     <div class="editor-head"><strong>Choose icon</strong><button id="pickerCancelX" type="button" aria-label="Close">×</button></div>
-    <input id="pickerSearch" placeholder="Search item ID…">
+    <input id="pickerSearch" placeholder="Search all items and blocks...">
     <div id="pickerGrid" class="picker-grid"></div>
     <div class="modal-actions"><button id="pickerCancel" type="button">Cancel</button></div>
   </div>
 </div>
 <div id="toast" class="toast hidden"></div>
-<script src="/app.js"></script>
+<div id="colorPopover" class="color-popover hidden"></div>
+<script src="/app.js?v=10"></script>
 </body>
 </html>

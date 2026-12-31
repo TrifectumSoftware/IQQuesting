@@ -53,6 +53,8 @@ const state = {
   itemCatalog: null,
   activeRich: null,
   colorLexicon: null,
+  baseImg: null,
+  basePromise: null,
 };
 const BIG_OPEN = '\uE000BIG:', BIG_CLOSE = '\uE001';
 function parseLosslessJson(text) {
@@ -227,12 +229,54 @@ function lineIcon(lid) {
 function isFolder(lid) {
   return !!questProp(state.lines.get(lid), 'isFolder:1', 0);
 }
-function iconEntry(id, damage = 0) {
-  const icons = state.itemIndex && state.itemIndex.icons;
-  if (!icons) return icons && icons._placeholder ? icons._placeholder : null;
-  if (!id) return icons._placeholder || null;
-  const d = Number(damage) || 0;
-  return icons[`${id}#${d}`] || icons[`${id}#0`] || icons[id] || icons._placeholder || null;
+function ensureBaseAtlas() {
+  if (state.baseImg) return Promise.resolve(state.baseImg);
+  if (state.basePromise) return state.basePromise;
+  state.basePromise = Promise.all([
+    api('/assets/items/base.json').catch(() => null),
+    loadImage('/assets/items/base.webp')
+  ]).then(([base, img]) => {
+    if (base && base.icons) state.itemIndex.base = base;
+    state.baseImg = img || null;
+    if (img) {
+      if (state.selectedLine) renderLineList();
+      scheduleDraw();
+      if (acMenu && acState && acState.input) renderAutoMenu(acState.input.value);
+      if ($('iconPicker') && !$('iconPicker').classList.contains('hidden')) renderPickerGrid($('pickerSearch').value);
+    }
+    return img;
+  });
+  return state.basePromise;
+}
+function iconSprite(id, damage = 0) {
+  const main = (state.itemIndex && state.itemIndex.icons) || {};
+  const key = `${id}#${Number(damage) || 0}`;
+  const m = id ? (main[key] || main[`${id}#0`] || main[id]) : null;
+  if (m) return {
+    img: state.atlasImg, url: '/assets/items/atlas.webp', x: m[0], y: m[1],
+    cell: state.itemIndex.cell || 64,
+    width: state.itemIndex.width || 1024, height: state.itemIndex.height || 896,
+    placeholder: false
+  };
+  const base = state.itemIndex && state.itemIndex.base;
+  if (id && base && base.icons && base.icons[id]) {
+    const b = base.icons[id];
+    return {
+      img: state.baseImg, url: base.url || '/assets/items/base.webp', x: b[0], y: b[1],
+      cell: base.cell || 32, width: base.width || 2048, height: base.height || 1344,
+      placeholder: false
+    };
+  }
+  if (main._placeholder) {
+    const p = main._placeholder;
+    return {
+      img: state.atlasImg, url: '/assets/items/atlas.webp', x: p[0], y: p[1],
+      cell: state.itemIndex.cell || 64,
+      width: state.itemIndex.width || 1024, height: state.itemIndex.height || 896,
+      placeholder: true
+    };
+  }
+  return null;
 }
 function loadImage(src) {
   return new Promise((resolve) => {
@@ -842,25 +886,26 @@ function drawIcon(icon, x, y, size) {
     id = icon['id:8'] || '';
     damage = icon['Damage:2'] || 0;
   }
-  const pos = iconEntry(id, damage);
-  if (pos && state.atlasImg) {
-    const cell = state.itemIndex.cell || 64;
+  const sp = iconSprite(id, damage);
+  if (sp && sp.img) {
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(state.atlasImg, pos[0], pos[1], cell, cell, x, y, size, size);
+    ctx.drawImage(sp.img, sp.x, sp.y, sp.cell, sp.cell, x, y, size, size);
     ctx.restore();
     return;
   }
-  if (state.atlasImg && state.itemIndex.icons && state.itemIndex.icons._placeholder) {
-    const pos2 = state.itemIndex.icons._placeholder;
-    const cell = state.itemIndex.cell || 64;
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(state.atlasImg, pos2[0], pos2[1], cell, cell, x, y, size, size);
-    ctx.restore();
-    return;
+  if (sp && !sp.img && !sp.placeholder) {
+    ensureBaseAtlas();
+    const ph = iconSprite('', 0);
+    if (ph && ph.img) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(ph.img, ph.x, ph.y, ph.cell, ph.cell, x, y, size, size);
+      ctx.restore();
+      return;
+    }
   }
   ctx.fillStyle = '#3b4654';
   ctx.fillRect(x, y, size, size);
@@ -1059,13 +1104,13 @@ function renderLineList() {
     const ic = lineIcon(lid);
     const iconEl = document.createElement('div');
     iconEl.className = 'line-icon';
-    const pos = iconEntry(ic && typeof ic === 'object' ? (ic['id:8'] || '') : (typeof ic === 'string' ? ic : ''), ic && typeof ic === 'object' ? (ic['Damage:2'] || 0) : 0);
-    if (pos) {
-      const cell = state.itemIndex.cell || 64;
-      const scale = 20 / cell;
-      iconEl.style.backgroundImage = "url('/assets/items/atlas.webp')";
-      iconEl.style.backgroundSize = `${(state.itemIndex.width || 1024) * scale}px ${(state.itemIndex.height || 896) * scale}px`;
-      iconEl.style.backgroundPosition = `-${pos[0] * scale}px -${pos[1] * scale}px`;
+    const sp = iconSprite(ic && typeof ic === 'object' ? (ic['id:8'] || '') : (typeof ic === 'string' ? ic : ''), ic && typeof ic === 'object' ? (ic['Damage:2'] || 0) : 0);
+    if (sp) {
+      const scale = 20 / sp.cell;
+      iconEl.style.backgroundImage = `url('${sp.url}')`;
+      iconEl.style.backgroundSize = `${sp.width * scale}px ${sp.height * scale}px`;
+      iconEl.style.backgroundPosition = `-${sp.x * scale}px -${sp.y * scale}px`;
+      if (!sp.img && !sp.placeholder) ensureBaseAtlas();
     }
     row.appendChild(iconEl);
     const label = document.createElement('span');
@@ -1302,14 +1347,19 @@ function updateFormatButtons(editor) {
   });
 }
 function applyRichCommand(editor, cmd, value) {
-  editor.focus();
+  editor.focus({ preventScroll: true });
   const sel = window.getSelection();
   if (!sel || !sel.rangeCount || !editor.contains(sel.anchorNode)) {
-    const r = document.createRange();
-    r.selectNodeContents(editor);
-    r.collapse(false);
-    sel.removeAllRanges();
-    sel.addRange(r);
+    if (editor._lastRange && editor.contains(editor._lastRange.commonAncestorContainer)) {
+      sel.removeAllRanges();
+      sel.addRange(editor._lastRange);
+    } else {
+      const r = document.createRange();
+      r.selectNodeContents(editor);
+      r.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
   }
   const range = sel.getRangeAt(0);
   if (range.collapsed) {
@@ -1342,8 +1392,60 @@ function applyRichCommand(editor, cmd, value) {
     else if (cmd === 'removeFormat') document.execCommand('removeFormat', false, null);
     else document.execCommand(cmd, false, null);
   }
+  if (sel.rangeCount) editor._lastRange = sel.getRangeAt(0).cloneRange();
   syncRichEditor(editor);
   updateFormatButtons(editor);
+}
+function buildColorPopover() {
+  const pop = $('colorPopover');
+  if (!pop || pop.childElementCount) return;
+  pop.innerHTML = '';
+  for (const c of MC_COLORS) {
+    const b = el('button', 'format-swatch');
+    b.type = 'button';
+    b.style.background = c.css;
+    b.title = c.name;
+    b.onmousedown = (ev) => ev.preventDefault();
+    b.onclick = () => {
+      const ed = pop._editor;
+      closeColorPopover();
+      if (ed) applyRichCommand(ed, 'color', c.css);
+    };
+    pop.appendChild(b);
+  }
+  const def = el('button', 'color-default', 'Default color');
+  def.type = 'button';
+  def.title = 'Use the default text color';
+  def.onmousedown = (ev) => ev.preventDefault();
+  def.onclick = () => {
+    const ed = pop._editor;
+    closeColorPopover();
+    if (ed) applyRichCommand(ed, 'removeFormat', null);
+  };
+  pop.appendChild(def);
+}
+function openColorPopover(btn, editor) {
+  const pop = $('colorPopover');
+  if (!pop) return;
+  buildColorPopover();
+  if (!pop.classList.contains('hidden') && pop._btn === btn) {
+    closeColorPopover();
+    return;
+  }
+  pop._editor = editor;
+  pop._btn = btn;
+  pop.classList.remove('hidden');
+  const r = btn.getBoundingClientRect();
+  const pr = pop.getBoundingClientRect();
+  let left = Math.min(window.innerWidth - pr.width - 8, Math.max(8, r.left));
+  let top = r.bottom + 6;
+  if (top + pr.height > window.innerHeight - 8) top = Math.max(8, r.top - pr.height - 6);
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+}
+function closeColorPopover() {
+  const pop = $('colorPopover');
+  if (pop) pop.classList.add('hidden');
 }
 const AUTO_COLOR_STOPWORDS = new Set(('the a an this that these those it its it\'s you your you\'re you\'ll we our they their i me my he she his her ' +
   'is are was were be been being am do does did have has had can could will would should may might must shall ' +
@@ -1630,46 +1732,25 @@ function buildRichToolbars() {
     const editor = $(bar.dataset.for);
     if (!editor) return;
     bar.innerHTML = '';
-    const addBtn = (html, title, cmd, val) => {
-      const b = el('button', 'format-btn');
+    const addBtn = (html, title, cmd, val, cls, onClick) => {
+      const b = el('button', 'format-btn' + (cls ? ' ' + cls : ''));
       b.type = 'button';
       b.innerHTML = html;
       b.title = title;
       b.dataset.cmd = cmd;
       b.onmousedown = (ev) => ev.preventDefault();
-      b.onclick = () => applyRichCommand(editor, cmd, val);
+      b.onclick = onClick || (() => applyRichCommand(editor, cmd, val));
       bar.appendChild(b);
       return b;
     };
-    if (bar.dataset.for === 'fDescRich') {
-      const auto = el('button', 'format-btn auto-color-btn', 'Auto color');
-      auto.type = 'button';
-      auto.title = 'Automatically apply quest-pack color patterns to the description';
-      auto.onmousedown = (ev) => ev.preventDefault();
-      auto.onclick = () => autoColorizeDescription(editor);
-      bar.appendChild(auto);
-      bar.appendChild(el('span', 'format-sep'));
-    }
     addBtn('<b>B</b>', 'Bold', 'bold');
     addBtn('<i>I</i>', 'Italic', 'italic');
     addBtn('<u>U</u>', 'Underline', 'underline');
     addBtn('<s>S</s>', 'Strikethrough', 'strike');
     bar.appendChild(el('span', 'format-sep'));
-    for (const c of MC_COLORS) {
-      const b = el('button', 'format-swatch');
-      b.type = 'button';
-      b.style.background = c.css;
-      b.title = c.name;
-      b.onmousedown = (ev) => ev.preventDefault();
-      b.onclick = () => applyRichCommand(editor, 'color', c.css);
-      bar.appendChild(b);
-    }
-    const reset = el('button', 'format-swatch reset', 'R');
-    reset.type = 'button';
-    reset.title = 'Reset formatting';
-    reset.onmousedown = (ev) => ev.preventDefault();
-    reset.onclick = () => applyRichCommand(editor, 'removeFormat', null);
-    bar.appendChild(reset);
+    const colorBtn = addBtn('Color', 'Text color', 'color', null, 'text-btn');
+    colorBtn.onclick = () => openColorPopover(colorBtn, editor);
+    addBtn('Clear', 'Reset formatting', 'removeFormat', null, 'text-btn');
   });
 }
 function attachRichEditor(editorId, hiddenId, singleLine) {
@@ -1677,6 +1758,12 @@ function attachRichEditor(editorId, hiddenId, singleLine) {
   if (!editor) return;
   editor.addEventListener('focus', () => { state.activeRich = editor; });
   editor.addEventListener('input', () => { syncRichEditor(editor); updateFormatButtons(editor); });
+  editor.addEventListener('blur', () => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      editor._lastRange = sel.getRangeAt(0).cloneRange();
+    }
+  });
   editor.addEventListener('keyup', () => updateFormatButtons(editor));
   editor.addEventListener('mouseup', () => updateFormatButtons(editor));
   if (singleLine) {
@@ -1849,18 +1936,16 @@ function renderAutoMenu(query) {
     acMenu.appendChild(el('div', 'autocomplete-row', 'No matching items'));
     return;
   }
-  const cells = state.itemIndex.icons || {};
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     const row = el('div', 'autocomplete-row' + (i === acState.active ? ' active' : ''));
-    const pos = cells[`${r.id}#${r.damage}`] || cells[`${r.id}#0`] || cells[r.id];
-    if (pos) {
+    const sp = iconSprite(r.id, r.damage);
+    if (sp) {
       const ic = el('div', 'autocomplete-icon');
-      const cell = state.itemIndex.cell || 64;
-      const scale = 20 / cell;
-      ic.style.backgroundImage = "url('/assets/items/atlas.webp')";
-      ic.style.backgroundSize = `${(state.itemIndex.width || 1024) * scale}px ${(state.itemIndex.height || 896) * scale}px`;
-      ic.style.backgroundPosition = `-${pos[0] * scale}px -${pos[1] * scale}px`;
+      const scale = 20 / sp.cell;
+      ic.style.backgroundImage = `url('${sp.url}')`;
+      ic.style.backgroundSize = `${sp.width * scale}px ${sp.height * scale}px`;
+      ic.style.backgroundPosition = `-${sp.x * scale}px -${sp.y * scale}px`;
       row.appendChild(ic);
     }
     const text = el('div', 'autocomplete-text');
@@ -2058,48 +2143,64 @@ function addPrereqFromSelect() {
   state.dirty = true;
   renderPrereqEditor();
 }
+function setPickerEntries(catalogRows) {
+  const map = new Map();
+  for (const r of (catalogRows || [])) {
+    const key = `${r.id}#${r.damage}`;
+    map.set(key, { key, id: r.id, damage: r.damage, name: r.name || key });
+  }
+  const icons = (state.itemIndex && state.itemIndex.icons) || {};
+  for (const [key, pos] of Object.entries(icons)) {
+    if (key === '_placeholder' || !Array.isArray(pos) || map.has(key)) continue;
+    const idx = key.lastIndexOf('#');
+    const id = idx >= 0 ? key.slice(0, idx) : key;
+    const damage = idx >= 0 ? (Number(key.slice(idx + 1)) || 0) : 0;
+    map.set(key, { key, id, damage, name: key });
+  }
+  state.pickerEntries = [...map.values()].sort((a, b) => (a.name || a.key).localeCompare(b.name || b.key) || a.damage - b.damage);
+}
 function renderPickerGrid(filterText) {
   const grid = $('pickerGrid');
   if (!grid) return;
   grid.innerHTML = '';
-  const f = (filterText || '').toLowerCase();
-  const list = state.pickerEntries.filter(e => !f || e.key.toLowerCase().includes(f));
+  const f = (filterText || '').trim().toLowerCase();
+  const list = state.pickerEntries.filter(e => !f || e.key.toLowerCase().includes(f) || (e.name || '').toLowerCase().includes(f));
   for (const e of list.slice(0, 600)) {
     const item = el('div', 'picker-item');
-    item.title = e.key;
+    item.title = (e.name ? e.name + ' - ' : '') + e.key;
     const ic = el('div', 'picker-icon');
-    const cell = state.itemIndex.cell || 64;
-    const scale = 32 / cell;
-    ic.style.backgroundImage = "url('/assets/items/atlas.webp')";
-    ic.style.backgroundSize = `${(state.itemIndex.width || 1024) * scale}px ${(state.itemIndex.height || 896) * scale}px`;
-    ic.style.backgroundPosition = `-${e.x * scale}px -${e.y * scale}px`;
+    const sp = iconSprite(e.id, e.damage);
+    if (sp) {
+      const scale = 32 / sp.cell;
+      ic.style.backgroundImage = `url('${sp.url}')`;
+      ic.style.backgroundSize = `${sp.width * scale}px ${sp.height * scale}px`;
+      ic.style.backgroundPosition = `-${sp.x * scale}px -${sp.y * scale}px`;
+      if (!sp.img && !sp.placeholder) ensureBaseAtlas();
+    }
     item.appendChild(ic);
-    const shortId = e.id.includes(':') ? e.id.split(':').slice(1).join(':') : e.id;
-    item.appendChild(el('span', 'picker-label', shortId + (e.damage ? `#${e.damage}` : '')));
+    item.appendChild(el('span', 'picker-label', e.name || e.key));
     item.onclick = () => {
       if (state.pickerCallback) state.pickerCallback({ 'Count:3': 1, 'Damage:2': e.damage, 'OreDict:8': '', 'id:8': e.id });
       closeIconPicker();
     };
     grid.appendChild(item);
   }
-  if (!list.length) grid.appendChild(el('div', 'hint', 'No matching icons.'));
+  if (!list.length) grid.appendChild(el('div', 'hint', 'No matching items or blocks.'));
 }
 function openIconPicker(cb) {
   state.pickerCallback = cb;
-  const icons = (state.itemIndex && state.itemIndex.icons) || {};
-  state.pickerEntries = Object.entries(icons)
-    .filter(([key, pos]) => key !== '_placeholder' && Array.isArray(pos))
-    .map(([key, pos]) => {
-      const idx = key.lastIndexOf('#');
-      const id = idx >= 0 ? key.slice(0, idx) : key;
-      const damage = idx >= 0 ? (Number(key.slice(idx + 1)) || 0) : 0;
-      return { key, id, damage, x: pos[0], y: pos[1] };
-    })
-    .sort((a, b) => a.id.localeCompare(b.id) || a.damage - b.damage);
+  ensureBaseAtlas();
+  setPickerEntries([]);
   $('pickerSearch').value = '';
   renderPickerGrid('');
   $('iconPicker').classList.remove('hidden');
   setTimeout(() => $('pickerSearch').focus(), 0);
+  loadItemCatalog().then(rows => {
+    if (!rows || !rows.length || state.pickerCallback !== cb) return;
+    if ($('iconPicker').classList.contains('hidden')) return;
+    setPickerEntries(rows);
+    renderPickerGrid($('pickerSearch').value);
+  });
 }
 function closeIconPicker() {
   $('iconPicker').classList.add('hidden');
@@ -2274,10 +2375,27 @@ function addTask() {
 }
 function setupEditor() {
   buildRichToolbars();
+  buildColorPopover();
   attachRichEditor('fNameRich', 'fName', true);
   attachRichEditor('fDescRich', 'fDesc', false);
+  if ($('autoColorBtn')) $('autoColorBtn').onclick = () => autoColorizeDescription($('fDescRich'));
   document.addEventListener('selectionchange', () => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount) {
+      const r = sel.getRangeAt(0);
+      for (const id of ['fNameRich', 'fDescRich']) {
+        const ed = $(id);
+        if (ed && ed.contains(r.commonAncestorContainer)) ed._lastRange = r.cloneRange();
+      }
+    }
     if (state.activeRich) updateFormatButtons(state.activeRich);
+  });
+  document.addEventListener('click', (ev) => {
+    const pop = $('colorPopover');
+    if (!pop || pop.classList.contains('hidden')) return;
+    if (pop.contains(ev.target)) return;
+    if (ev.target && ev.target.closest && ev.target.closest('.format-btn[data-cmd="color"]')) return;
+    closeColorPopover();
   });
   if ($('fIcon')) {
     $('fIcon').addEventListener('input', () => { state.questIconObj = null; });
@@ -2469,6 +2587,7 @@ async function loadWorking() {
   renderLineList();
   fitView();
   draw();
+  setTimeout(() => ensureBaseAtlas(), 300);
 }
 async function saveWorking(publish) {
   if (!state.selectedLine) return;
