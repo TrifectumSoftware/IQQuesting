@@ -1190,8 +1190,21 @@ let acState = null;
 function loadItemCatalog() {
   if (state.itemCatalog) return Promise.resolve(state.itemCatalog);
   if (!itemCatalogPromise) {
-    itemCatalogPromise = fetch('/assets/items/catalog.tsv')
-      .then(r => { if (!r.ok) throw new Error('catalog load failed'); return r.text(); })
+    const loadText = async () => {
+      if (typeof DecompressionStream !== 'undefined') {
+        try {
+          const res = await fetch('/assets/items/catalog.tsv.gz');
+          if (res.ok && res.body) {
+            const stream = res.body.pipeThrough(new DecompressionStream('gzip'));
+            return await new Response(stream).text();
+          }
+        } catch (e) {}
+      }
+      const res = await fetch('/assets/items/catalog.tsv');
+      if (!res.ok) throw new Error('catalog load failed');
+      return res.text();
+    };
+    itemCatalogPromise = loadText()
       .then(text => {
         const rows = [];
         for (const line of text.split('\n')) {
