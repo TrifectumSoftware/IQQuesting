@@ -46,6 +46,7 @@
       </div>
       <div class="field"><label>Name</label><input id="fName"></div>
       <div class="field"><label>Description</label><textarea id="fDesc" rows="5"></textarea></div>
+      <div class="field"><label>Text colors</label><div id="colorPalette" class="palette"></div><div class="hint">Click a color to insert it at the cursor in Name or Description.</div></div>
       <div class="field"><label>Icon ID</label><input id="fIcon"></div>
       <div class="row">
         <div class="field"><label>X</label><input id="fX" type="number"></div>
@@ -57,6 +58,16 @@
       </div>
       <div class="field"><label>Visibility</label>
         <select id="fVis"><option>NORMAL</option><option>HIDDEN</option><option>SECRET</option><option>UNLOCKED</option><option>COMPLETED</option></select>
+      </div>
+      <div class="section-head"><span>Tasks</span></div>
+      <div id="taskList"></div>
+      <div class="add-task">
+        <select id="newTaskType">
+          <option value="bq_standard:retrieval">Retrieval</option>
+          <option value="bq_standard:optional_retrieval">Optional retrieval</option>
+          <option value="bq_standard:checkbox">Checkbox</option>
+        </select>
+        <button id="addTaskBtn" type="button">+ Add task</button>
       </div>
       <div class="field"><label>Quest JSON</label><textarea id="fRaw" rows="10" spellcheck="false"></textarea></div>
       <button id="applyEntity">Apply changes</button>

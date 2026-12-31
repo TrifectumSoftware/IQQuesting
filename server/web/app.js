@@ -23,13 +23,17 @@ const state = {
   themeImages: {},
   themePromises: {},
   glyphCache: new Map(),
+  tilePatterns: new Map(),
   fontImg: null,
   fontWidths: {},
-  itemIndex: { icons: {}, cell: 16 },
+  itemIndex: { icons: {}, cell: 64 },
   atlasImg: null,
   sideOpen: false,
   dirty: false,
   drawPending: false,
+  editorTasks: {},
+  rawSnapshot: '',
+  lastTextField: null,
 };
 const COLORS = [
   '#000000','#0000AA','#00AA00','#00AAAA','#AA0000','#AA00AA','#AA5500','#AAAAAA',
@@ -225,18 +229,27 @@ function drawThemeTexture(key, x, y, w, h) {
   draw(sx, sy + pt, pl, srcCh, x, y + dt, dl, dstCh);
   draw(sx + sw - pr, sy + pt, pr, srcCh, x + w - dr, y + dt, dr, dstCh);
   if (tex.sliceMode === 2 && srcCw > 0 && srcCh > 0) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(x + dl, y + dt, dstCw, dstCh);
-    ctx.clip();
-    for (let ty = y + dt; ty < y + dt + dstCh; ty += srcCh) {
-      for (let tx = x + dl; tx < x + dl + dstCw; tx += srcCw) {
-        const dw = Math.min(srcCw, x + dl + dstCw - tx);
-        const dh = Math.min(srcCh, y + dt + dstCh - ty);
-        ctx.drawImage(img, sx + pl, sy + pt, dw, dh, tx, ty, dw, dh);
-      }
+    const pkey = `${file}:${sx + pl}:${sy + pt}:${srcCw}:${srcCh}`;
+    let pattern = state.tilePatterns.get(pkey);
+    if (!pattern) {
+      const tile = document.createElement('canvas');
+      tile.width = srcCw; tile.height = srcCh;
+      tile.getContext('2d').drawImage(img, sx + pl, sy + pt, srcCw, srcCh, 0, 0, srcCw, srcCh);
+      pattern = ctx.createPattern(tile, 'repeat');
+      state.tilePatterns.set(pkey, pattern);
     }
-    ctx.restore();
+    if (pattern) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x + dl, y + dt, dstCw, dstCh);
+      ctx.clip();
+      ctx.translate(x + dl, y + dt);
+      ctx.fillStyle = pattern;
+      ctx.fillRect(0, 0, dstCw, dstCh);
+      ctx.restore();
+    } else {
+      draw(sx + pl, sy + pt, srcCw, srcCh, x + dl, y + dt, dstCw, dstCh);
+    }
   } else {
     draw(sx + pl, sy + pt, srcCw, srcCh, x + dl, y + dt, dstCw, dstCh);
   }
@@ -246,40 +259,67 @@ function fontWidth(ch) {
   if (state.fontWidths[ch] !== undefined) return state.fontWidths[ch];
   return FALLBACK_WIDTHS[ch] ?? 5;
 }
+function parseTextCode(text, i) {
+  if (text[i] !== '&' && text[i] !== '§') return null;
+  if (text.startsWith('&g&#', i) && /^&g&#[0-9a-fA-F]{6}&#[0-9a-fA-F]{6}/.test(text.slice(i))) {
+    return { len: 18, type: 'gradient', start: '#' + text.slice(i + 4, i + 10), end: '#' + text.slice(i + 12, i + 18) };
+  }
+  if (text[i + 1] === '#' && /^[0-9a-fA-F]{6}/.test(text.slice(i + 2))) {
+    return { len: 8, type: 'color', color: '#' + text.slice(i + 2, i + 8) };
+  }
+  if (i + 1 >= text.length) return null;
+  const c = text[i + 1].toLowerCase();
+  if (/[0-9a-f]/.test(c)) return { len: 2, type: 'color', color: COLORS[parseInt(c, 16)] };
+  if (c === 'r') return { len: 2, type: 'reset' };
+  if (c === 'q') return { len: 2, type: 'rainbow' };
+  if (c === 'g') return { len: 2, type: 'noop' };
+  if (c === 'z' || c === 'v') return { len: 2, type: 'noop' };
+  if (/[k-o]/.test(c)) return { len: 2, type: 'noop' };
+  return null;
+}
+function mixHex(a, b, t) {
+  const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+  const ar = (pa >> 16) & 255, ag = (pa >> 8) & 255, ab = pa & 255;
+  const br = (pb >> 16) & 255, bg = (pb >> 8) & 255, bb = pb & 255;
+  const r = Math.round(ar + (br - ar) * t), g = Math.round(ag + (bg - ag) * t), bl = Math.round(ab + (bb - ab) * t);
+  return '#' + ((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1);
+}
+const RAINBOW = ['#FF5555', '#FFAA00', '#FFFF55', '#55FF55', '#55FFFF', '#5555FF', '#FF55FF'];
 function drawMinecraftText(text, x, y, color = '#FFFFFF', shadow = false) {
   if (!text) return 0;
-  let cx = x;
-  let col = color;
+  let maxX = x;
+  let col = color, rainbow = false, gradient = null, gradPos = 0;
   const lines = String(text).split('\n');
   for (let li = 0; li < lines.length; li++) {
-    cx = x;
-    let i = 0;
+    let cx = x;
     const s = lines[li];
+    let i = 0;
     while (i < s.length) {
+      const tc = parseTextCode(s, i);
+      if (tc) {
+        if (tc.type === 'color') { col = tc.color; rainbow = false; gradient = null; }
+        else if (tc.type === 'reset') { col = color; rainbow = false; gradient = null; }
+        else if (tc.type === 'rainbow') { rainbow = true; gradient = null; }
+        else if (tc.type === 'gradient') { rainbow = false; gradient = tc; gradPos = 0; }
+        i += tc.len;
+        continue;
+      }
       const ch = s[i];
-      if (ch === '§' && i + 1 < s.length) {
-        const code = s[i + 1].toLowerCase();
-        if (/[0-9a-f]/.test(code)) col = COLORS[parseInt(code, 16)];
-        else if (code === 'r') col = color;
-        i += 2;
-        continue;
-      }
-      if (ch === '&' && i + 1 < s.length && /[0-9a-f]/.test(s[i + 1].toLowerCase())) {
-        col = COLORS[parseInt(s[i + 1], 16)];
-        i += 2;
-        continue;
-      }
+      let drawCol = col;
+      if (gradient) { drawCol = mixHex(gradient.start, gradient.end, Math.min(1, gradPos / 28)); gradPos++; }
+      else if (rainbow) { drawCol = RAINBOW[Math.floor((cx - x) / 4) % RAINBOW.length]; }
       const w = fontWidth(ch);
       if (ch !== ' ') {
         if (shadow) drawGlyph(ch, cx + 1, y + 1, '#000000');
-        drawGlyph(ch, cx, y, col);
+        drawGlyph(ch, cx, y, drawCol);
       }
       cx += w;
       i++;
     }
+    if (cx > maxX) maxX = cx;
     y += 9;
   }
-  return cx - x;
+  return maxX - x;
 }
 function glyphCanvas(ch, color) {
   const key = color + '|' + ch;
@@ -332,6 +372,67 @@ function computeFontWidths() {
   }
   state.fontWidths[' '] = 4;
 }
+function cleanMinecraftText(text) {
+  return String(text == null ? '' : text)
+    .replace(/\[\/?[a-zA-Z0-9_-]+\]/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+}
+function measureMinecraftText(text) {
+  let w = 0;
+  for (let i = 0; i < text.length;) {
+    const tc = parseTextCode(text, i);
+    if (tc) { i += tc.len; continue; }
+    w += fontWidth(text[i]);
+    i++;
+  }
+  return w;
+}
+function wrapMinecraftText(text, maxWidth) {
+  const out = [];
+  const paras = String(text == null ? '' : text).split('\n');
+  for (const para of paras) {
+    if (!para) { out.push(''); continue; }
+    let line = '', lineW = 0, lastSpace = -1;
+    let i = 0;
+    while (i < para.length) {
+      const ch = para[i];
+      const tc = parseTextCode(para, i);
+      if (tc) {
+        line += para.slice(i, i + tc.len);
+        i += tc.len;
+        continue;
+      }
+      const cw = fontWidth(ch);
+      if (lineW + cw > maxWidth && line.length > 0) {
+        const breakAt = lastSpace >= 0 ? lastSpace : line.length;
+        let head = line.slice(0, breakAt);
+        let tail = line.slice(breakAt);
+        if (lastSpace >= 0) tail = tail.replace(/^ +/, '');
+        let active = '';
+        for (let k = 0; k < head.length;) {
+          const hc = parseTextCode(head, k);
+          if (hc) {
+            if (hc.type === 'color' && hc.len === 2) active = head.slice(k, k + 2);
+            else if (hc.type === 'reset') active = '';
+            else if (hc.type === 'gradient' || hc.type === 'rainbow') active = head.slice(k, k + hc.len);
+            k += hc.len;
+          } else k++;
+        }
+        out.push(head);
+        line = active + tail;
+        lineW = measureMinecraftText(line);
+        lastSpace = line.lastIndexOf(' ');
+        if (lastSpace >= 0) continue;
+      }
+      if (ch === ' ') lastSpace = line.length;
+      line += ch;
+      lineW += cw;
+      i++;
+    }
+    out.push(line);
+  }
+  return out;
+}
 function fitView() {
   const lid = state.selectedLine;
   const em = state.entries.get(lid);
@@ -376,15 +477,22 @@ function drawIcon(icon, x, y, size) {
   }
   const pos = iconEntry(id, damage);
   if (pos && state.atlasImg) {
-    const cell = state.itemIndex.cell || 16;
-    ctx.imageSmoothingEnabled = false;
+    const cell = state.itemIndex.cell || 64;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(state.atlasImg, pos[0], pos[1], cell, cell, x, y, size, size);
+    ctx.restore();
     return;
   }
   if (state.atlasImg && state.itemIndex.icons && state.itemIndex.icons._placeholder) {
     const pos2 = state.itemIndex.icons._placeholder;
-    const cell = state.itemIndex.cell || 16;
+    const cell = state.itemIndex.cell || 64;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(state.atlasImg, pos2[0], pos2[1], cell, cell, x, y, size, size);
+    ctx.restore();
     return;
   }
   ctx.fillStyle = '#3b4654';
@@ -459,14 +567,37 @@ function draw() {
     const e = em.get(state.hoverQuest);
     if (q && e) {
       const p = positions.get(state.hoverQuest);
-      const name = questProp(q, 'name:8', 'Quest');
-      const desc = String(questProp(q, 'desc:8', '')).replace(/§./g, '').replace(/\[[^\]]*\]/g, '').slice(0, 160);
-      const tw = 240, th = desc ? 58 : 28;
-      let tx = Math.min(rect.width - tw - 8, Math.max(8, p.x + p.w + 6));
-      let ty = Math.min(rect.height - th - 8, Math.max(8, p.y));
-      drawPanelBox(tx, ty, tw, th);
-      drawMinecraftText(name, tx + 8, ty + 6, themeColor('betterquesting:text_header', '#FFFFFF'));
-      if (desc) drawMinecraftText(desc, tx + 8, ty + 18, themeColor('betterquesting:text_main', '#DDDDDD'));
+      const name = cleanMinecraftText(questProp(q, 'name:8', 'Quest'));
+      const descRaw = cleanMinecraftText(questProp(q, 'desc:8', ''));
+      const maxTextW = Math.min(260, Math.max(120, rect.width - 32));
+      const titleLines = wrapMinecraftText(name, maxTextW);
+      const descLinesAll = descRaw ? wrapMinecraftText(descRaw, maxTextW) : [];
+      const lineH = 10, pad = 8;
+      const gap = descLinesAll.length ? 2 : 0;
+      const maxLines = Math.max(1, Math.floor((Math.max(40, rect.height - 24) - pad * 2 - gap - 3) / lineH));
+      let allLines = titleLines.concat(descLinesAll);
+      if (allLines.length > maxLines) allLines = allLines.slice(0, maxLines);
+      let textW = 0;
+      for (const l of allLines) textW = Math.max(textW, measureMinecraftText(l));
+      const tw = Math.max(80, Math.min(maxTextW + pad * 2 + 2, textW + pad * 2 + 2));
+      const th = pad * 2 + allLines.length * lineH + gap;
+      const tx = Math.max(6, Math.min(rect.width - tw - 6, p.x + p.w + 8));
+      const ty = Math.max(6, Math.min(rect.height - th - 6, p.y));
+      ctx.save();
+      ctx.fillStyle = 'rgba(16,0,16,0.94)';
+      ctx.fillRect(tx, ty, tw, th);
+      ctx.strokeStyle = '#50000000';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tx + 0.5, ty + 0.5, tw - 1, th - 1);
+      ctx.strokeStyle = '#505000FF';
+      ctx.strokeRect(tx + 1.5, ty + 1.5, tw - 3, th - 3);
+      let tyText = ty + pad;
+      for (let li = 0; li < allLines.length; li++) {
+        if (allLines[li]) drawMinecraftText(allLines[li], tx + pad, tyText, '#FFFFFF', true);
+        tyText += lineH;
+        if (descLinesAll.length && li + 1 === titleLines.length) tyText += 2;
+      }
+      ctx.restore();
     }
   }
   $('status').textContent = `${state.selectedLine ? lineName(state.selectedLine) : 'No line'} · ${quests.size} quests · zoom ${state.view.zoom.toFixed(2)}`;
@@ -500,10 +631,10 @@ function renderLineList() {
     iconEl.className = 'line-icon';
     const pos = iconEntry(ic && typeof ic === 'object' ? (ic['id:8'] || '') : (typeof ic === 'string' ? ic : ''), ic && typeof ic === 'object' ? (ic['Damage:2'] || 0) : 0);
     if (pos) {
-      const cell = state.itemIndex.cell || 16;
+      const cell = state.itemIndex.cell || 64;
       const scale = 20 / cell;
-      iconEl.style.backgroundImage = "url('/assets/items/atlas.png')";
-      iconEl.style.backgroundSize = `${(state.itemIndex.width || 256) * scale}px ${(state.itemIndex.height || 224) * scale}px`;
+      iconEl.style.backgroundImage = "url('/assets/items/atlas.webp')";
+      iconEl.style.backgroundSize = `${(state.itemIndex.width || 1024) * scale}px ${(state.itemIndex.height || 896) * scale}px`;
       iconEl.style.backgroundPosition = `-${pos[0] * scale}px -${pos[1] * scale}px`;
     }
     row.appendChild(iconEl);
@@ -523,6 +654,200 @@ function renderLineList() {
     list.appendChild(row);
   }
 }
+const MC_COLORS = [
+  { code: '0', name: 'Black', css: '#000000' }, { code: '1', name: 'Dark Blue', css: '#0000AA' },
+  { code: '2', name: 'Dark Green', css: '#00AA00' }, { code: '3', name: 'Dark Aqua', css: '#00AAAA' },
+  { code: '4', name: 'Dark Red', css: '#AA0000' }, { code: '5', name: 'Dark Purple', css: '#AA00AA' },
+  { code: '6', name: 'Gold', css: '#AA5500' }, { code: '7', name: 'Gray', css: '#AAAAAA' },
+  { code: '8', name: 'Dark Gray', css: '#555555' }, { code: '9', name: 'Blue', css: '#5555FF' },
+  { code: 'a', name: 'Green', css: '#55FF55' }, { code: 'b', name: 'Aqua', css: '#55FFFF' },
+  { code: 'c', name: 'Red', css: '#FF5555' }, { code: 'd', name: 'Light Purple', css: '#FF55FF' },
+  { code: 'e', name: 'Yellow', css: '#FFAA00' }, { code: 'f', name: 'White', css: '#FFFFFF' }
+];
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function cloneJson(v) { return JSON.parse(JSON.stringify(v == null ? {} : v)); }
+function buildPalette() {
+  const pal = $('colorPalette');
+  if (!pal) return;
+  pal.innerHTML = '';
+  for (const c of MC_COLORS) {
+    const b = el('button', 'swatch');
+    b.type = 'button';
+    b.title = c.name + ' (§' + c.code + ')';
+    b.style.background = c.css;
+    b.onmousedown = (ev) => ev.preventDefault();
+    b.onclick = () => insertColor(c.code);
+    pal.appendChild(b);
+  }
+  const reset = el('button', 'swatch reset', 'R');
+  reset.type = 'button';
+  reset.title = 'Reset color (§r)';
+  reset.onmousedown = (ev) => ev.preventDefault();
+  reset.onclick = () => insertColor('r');
+  pal.appendChild(reset);
+}
+function insertColor(code) {
+  const target = state.lastTextField || $('fDesc');
+  if (!target) return;
+  const start = target.selectionStart ?? target.value.length;
+  const end = target.selectionEnd ?? start;
+  const text = '§' + code;
+  target.value = target.value.slice(0, start) + text + target.value.slice(end);
+  const pos = start + text.length;
+  target.focus();
+  target.setSelectionRange(pos, pos);
+  target.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function sortedTaskEntries(tasks) {
+  return Object.entries(tasks || {})
+    .filter(([k, v]) => v && typeof v === 'object')
+    .sort((a, b) => (getNum(a[1], 'index:3', 0) - getNum(b[1], 'index:3', 0)) || a[0].localeCompare(b[0], undefined, { numeric: true }));
+}
+function normalizedTasks(tasks) {
+  const out = {};
+  sortedTaskEntries(tasks).forEach(([, t], i) => {
+    const copy = cloneJson(t);
+    copy['index:3'] = i;
+    const items = copy['requiredItems:9'];
+    if (items && typeof items === 'object') {
+      const sorted = Object.entries(items)
+        .filter(([k, v]) => v && typeof v === 'object')
+        .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+      const io = {};
+      sorted.forEach(([, item], j) => { io[`${j}:10`] = item; });
+      copy['requiredItems:9'] = io;
+    }
+    out[`${i}:10`] = copy;
+  });
+  return out;
+}
+function textInput(val, onInput, placeholder = '') {
+  const i = document.createElement('input');
+  i.type = 'text';
+  i.value = val == null ? '' : val;
+  i.placeholder = placeholder;
+  i.addEventListener('input', () => onInput(i.value));
+  return i;
+}
+function numInput(val, onInput) {
+  const i = document.createElement('input');
+  i.type = 'number';
+  i.value = Number(val) || 0;
+  i.addEventListener('input', () => onInput(Number(i.value) || 0));
+  return i;
+}
+function checkBox(label, checked, onChange) {
+  const lab = el('label', 'chk');
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.checked = !!checked;
+  cb.addEventListener('change', () => onChange(cb.checked ? 1 : 0));
+  lab.appendChild(cb);
+  lab.appendChild(document.createTextNode(label));
+  return lab;
+}
+function renderTaskEditor() {
+  const list = $('taskList');
+  if (!list) return;
+  list.innerHTML = '';
+  const tasks = state.editorTasks || {};
+  const entries = sortedTaskEntries(tasks);
+  if (!entries.length) list.appendChild(el('div', 'hint', 'No tasks yet.'));
+  for (const [key, task] of entries) {
+    const card = el('div', 'task-card');
+    const head = el('div', 'task-head');
+    head.appendChild(el('span', 'task-type', task['taskID:8'] || 'task'));
+    const rm = el('button', 'tiny-btn', 'Remove');
+    rm.type = 'button';
+    rm.onclick = () => { delete tasks[key]; renderTaskEditor(); state.dirty = true; };
+    head.appendChild(rm);
+    card.appendChild(head);
+    const itemsBox = task['requiredItems:9'];
+    if (itemsBox && typeof itemsBox === 'object') {
+      const itemsWrap = el('div', 'task-items');
+      const items = Object.entries(itemsBox)
+        .filter(([k, v]) => v && typeof v === 'object')
+        .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+      for (const [ik, item] of items) {
+        const row = el('div', 'item-row');
+        const rowHead = el('div', 'item-row-head');
+        rowHead.appendChild(el('span', 'mini-label', 'Required item'));
+        const rmItem = el('button', 'tiny-btn', '×');
+        rmItem.type = 'button';
+        rmItem.onclick = () => { delete itemsBox[ik]; renderTaskEditor(); state.dirty = true; };
+        rowHead.appendChild(rmItem);
+        row.appendChild(rowHead);
+        const grid = el('div', 'task-grid');
+        const addField = (label, node) => {
+          const f = el('label', 'mini-field');
+          f.appendChild(el('span', '', label));
+          f.appendChild(node);
+          grid.appendChild(f);
+        };
+        addField('Item ID', textInput(item['id:8'] || '', v => { item['id:8'] = v; state.dirty = true; }, 'minecraft:stone'));
+        addField('Meta', numInput(item['Damage:2'] || 0, v => { item['Damage:2'] = v | 0; state.dirty = true; }));
+        addField('Count', numInput(item['Count:3'] || 1, v => { item['Count:3'] = v | 0; state.dirty = true; }));
+        addField('OreDict', textInput(item['OreDict:8'] || '', v => { item['OreDict:8'] = v; state.dirty = true; }, ''));
+        row.appendChild(grid);
+        itemsWrap.appendChild(row);
+      }
+      const addItem = el('button', 'tiny-btn', '+ Item');
+      addItem.type = 'button';
+      addItem.onclick = () => {
+        let i = 0;
+        while (itemsBox[`${i}:10`]) i++;
+        itemsBox[`${i}:10`] = { 'Count:3': 1, 'Damage:2': 0, 'OreDict:8': '', 'id:8': 'minecraft:stone' };
+        renderTaskEditor();
+        state.dirty = true;
+      };
+      itemsWrap.appendChild(addItem);
+      card.appendChild(itemsWrap);
+      const flags = el('div', 'task-flags');
+      const flagNames = [
+        ['consume:1', 'consume'], ['autoConsume:1', 'auto consume'], ['ignoreNBT:1', 'ignore NBT'],
+        ['partialMatch:1', 'partial match'], ['groupDetect:1', 'group detect'], ['requireOnlyOneItem:1', 'only one item'],
+        ['autoGenerated:1', 'auto generated']
+      ];
+      for (const [fk, label] of flagNames) {
+        if (!(fk in task) && (fk === 'ignoreNBT:1' || fk === 'partialMatch:1')) task[fk] = 1;
+        flags.appendChild(checkBox(label, !!task[fk], v => { task[fk] = v; state.dirty = true; }));
+      }
+      card.appendChild(flags);
+    }
+    list.appendChild(card);
+  }
+}
+function addTask() {
+  const taskType = ($('newTaskType') && $('newTaskType').value) || 'bq_standard:retrieval';
+  const tasks = state.editorTasks || (state.editorTasks = {});
+  let key = 0;
+  while (tasks[`${key}:10`]) key++;
+  let maxIdx = -1;
+  for (const t of Object.values(tasks)) maxIdx = Math.max(maxIdx, getNum(t, 'index:3', 0));
+  const task = { 'index:3': maxIdx + 1, 'taskID:8': taskType };
+  if (taskType === 'bq_standard:retrieval' || taskType === 'bq_standard:optional_retrieval') {
+    Object.assign(task, {
+      'autoConsume:1': 0, 'autoGenerated:1': 0, 'consume:1': 0, 'groupDetect:1': 0,
+      'ignoreNBT:1': 1, 'partialMatch:1': 1, 'requireOnlyOneItem:1': 0,
+      'requiredItems:9': { '0:10': { 'Count:3': 1, 'Damage:2': 0, 'OreDict:8': '', 'id:8': 'minecraft:stone' } }
+    });
+  }
+  tasks[`${key}:10`] = task;
+  renderTaskEditor();
+  state.dirty = true;
+}
+function setupEditor() {
+  buildPalette();
+  const nameEl = $('fName'), descEl = $('fDesc');
+  if (nameEl) nameEl.addEventListener('focus', () => { state.lastTextField = nameEl; });
+  if (descEl) descEl.addEventListener('focus', () => { state.lastTextField = descEl; });
+  if ($('addTaskBtn')) $('addTaskBtn').onclick = addTask;
+}
 function selectQuest(qid) {
   state.selectedQuest = qid;
   const q = state.quests.get(qid);
@@ -540,13 +865,22 @@ function selectQuest(qid) {
   $('fH').value = getNum(e, 'sizeY:3', 24);
   $('fVis').value = questProp(q, 'visibility:8', 'NORMAL');
   $('fRaw').value = JSON.stringify(q, null, 2);
+  state.rawSnapshot = $('fRaw').value;
+  state.editorTasks = cloneJson(q['tasks:9'] || {});
+  renderTaskEditor();
   draw();
 }
 function applyEntity() {
   const qid = state.selectedQuest;
   if (!qid) return;
+  const rawNow = $('fRaw').value;
   let q;
-  try { q = JSON.parse($('fRaw').value); } catch (e) { toast('Invalid quest JSON'); return; }
+  try { q = JSON.parse(rawNow); } catch (e) { toast('Invalid quest JSON'); return; }
+  if (rawNow === state.rawSnapshot) {
+    q['tasks:9'] = normalizedTasks(state.editorTasks || {});
+  } else if (!q['tasks:9'] || typeof q['tasks:9'] !== 'object') {
+    q['tasks:9'] = {};
+  }
   setQuestProp(q, 'name:8', $('fName').value);
   setQuestProp(q, 'desc:8', $('fDesc').value);
   setQuestProp(q, 'visibility:8', $('fVis').value);
@@ -563,6 +897,11 @@ function applyEntity() {
   e['sizeY:3'] = Math.max(12, Number($('fH').value) || 24);
   state.entries.get(state.selectedLine).set(qid, e);
   state.dirty = true;
+  const cleanRaw = JSON.stringify(q, null, 2);
+  $('fRaw').value = cleanRaw;
+  state.rawSnapshot = cleanRaw;
+  state.editorTasks = cloneJson(q['tasks:9'] || {});
+  renderTaskEditor();
   draw();
 }
 async function api(path, opts = {}) {
@@ -627,13 +966,13 @@ async function initTheme(themes) {
 async function init() {
   const [fontImg, itemIndex, atlasImg, themes, me] = await Promise.all([
     loadImage('/assets/mc/ascii.png'),
-    api('/assets/items/index.json').catch(() => ({ icons: {}, cell: 16, width: 16, height: 16 })),
-    loadImage('/assets/items/atlas.png'),
+    api('/assets/items/index.json').catch(() => ({ icons: {}, cell: 64, width: 64, height: 64 })),
+    loadImage('/assets/items/atlas.webp'),
     api('/assets/bq/bq_themes.json').catch(() => []),
     api('/api/auth/me').catch(() => null),
   ]);
   state.fontImg = fontImg;
-  state.itemIndex = itemIndex || { icons: {}, cell: 16, width: 16, height: 16 };
+  state.itemIndex = itemIndex || { icons: {}, cell: 64, width: 64, height: 64 };
   state.atlasImg = atlasImg;
   computeFontWidths();
   await initTheme(themes);
@@ -731,4 +1070,5 @@ function endPointer(ev) {
 canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
 window.addEventListener('resize', () => { draw(); });
+setupEditor();
 init();
